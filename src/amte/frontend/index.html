@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>AMTE - Assessment Mutation Testing Engine</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#content">Skip to assessment content</a>
+
+  <header class="header">
+    <div class="container">
+      <div class="header-content">
+        <div class="terminal-header">
+          <div class="ascii-title">
+            <pre class="ascii-art" aria-hidden="true">    _    __  __ _____ _____
+   / \  |  \/  |_   _| ____|
+  / _ \ | |\/| | | | |  _|
+ / ___ \| |  | | | | | |___
+/_/   \_\_|  |_| |_| |_____|</pre>
+          </div>
+          <h1 class="terminal-title">AMTE <span class="terminal-slash" aria-hidden="true">//</span> Assessment Mutation Testing Engine</h1>
+          <p class="terminal-subtitle">
+            <span class="status-dot" aria-hidden="true"></span>
+            Ready to stress-test your assessments before students see them
+          </p>
+        </div>
+        <div class="header-actions">
+          <button class="btn ghost" id="btn-key" type="button">API key</button>
+          <button class="btn ghost" id="btn-metrics" type="button">Review precision</button>
+          <button class="btn ghost" id="btn-audit" type="button">Audit all assessments</button>
+          <button class="btn ghost" id="btn-seed" type="button">Load demo assessments</button>
+          <button class="btn primary" id="btn-new" type="button">New assessment</button>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main class="layout">
+    <aside class="sidebar">
+      <nav aria-label="Assessments">
+        <h2 class="side-title">Assessments</h2>
+        <ul class="item-list" id="item-list"></ul>
+      </nav>
+    </aside>
+    <section class="content" id="content"></section>
+  </main>
+
+  <footer class="footer">
+    <div class="container">
+      <div class="footer-content">
+        <div class="footer-brand">
+          <p class="footer-tagline">AMTE — Assessment Mutation Testing Engine</p>
+          <p class="footer-copyright">Stress-test your assessments before students see them.</p>
+        </div>
+      </div>
+    </div>
+  </footer>
+
+  <div id="modal-root"></div>
+  <div id="toast-root" class="toast-root" role="status" aria-live="polite"></div>
+  <div id="run-status" class="sr-only" role="status" aria-live="polite"></div>
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
