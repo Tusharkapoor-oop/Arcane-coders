@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32" role="img" aria-label="AMTE">
+  <rect x=".75" y=".75" width="30.5" height="30.5" rx="6.5" fill="#0d1117" stroke="#30363d" stroke-width="1.5"/>
+  <path d="M4.8 26.2 16 6.2 27.2 26.2" fill="none" stroke="#d97706" stroke-width="4.8" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M4.4 21H12.4L15.2 17.4L18.4 25.2L20.6 21H27.6" fill="none" stroke="#3fb950" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
