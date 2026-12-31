@@ -198,10 +198,11 @@ The UI builds DOM via `textContent`/`createElement` only (no `innerHTML`), with
 no inline scripts or `style` attributes (dynamic score bars are sized through
 CSSOM properties), and is served under a strict
 `Content-Security-Policy: default-src 'self'`. The SPA is split into small
-ES modules (`app.js`, `views.js`, `item_form.js`, `logic.js`, `ui.js`,
-`report.js`, and Web Animations helpers in `js/motion.js`); `logic.js` and
-`js/motion.js` are unit-tested with `node --test`, and all motion degrades to
-a no-op under `prefers-reduced-motion`.
+ES modules (`app.js`, `views.js`, `views_insights.js`, `item_form.js`,
+`item_form_validation.js`, `logic.js`, `ui.js`, `report.js`, `report_blocks.js`,
+and `js/` helpers for the API client, content pipeline, transitions, status
+visuals and Web Animations); `logic.js` and `js/motion.js` are unit-tested with
+`node --test`, and all motion degrades to a no-op under `prefers-reduced-motion`.
 
 ## HTTP API
 
@@ -373,7 +374,8 @@ src/amte/
     ratelimit.py      shared SQLite sliding-window limiter (AMTE_RATE_LIMIT_BACKEND=db)
     admin_routes.py   tenants, API keys, audit log, prune and /api/me
     security.py       security headers (HSTS on https), legacy key policy, limiter, CSV safety
-  frontend/           index.html, styles.css, app.js, views.js, item_form.js, logic.js, ui.js, report.js, js/motion.js
+  frontend/           index.html, styles.css, styles-views.css, app.js, views.js, views_insights.js,
+                      item_form.js, item_form_validation.js, logic.js, ui.js, report.js, report_blocks.js, js/
 tests/                pytest suite (unit, API, CLI, regression, security) + tests/frontend/*.test.mjs
 .github/workflows/ci.yml  lint, type-check, bandit, tests on Linux and Windows
 ```

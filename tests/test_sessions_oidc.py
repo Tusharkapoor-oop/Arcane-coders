@@ -193,10 +193,14 @@ def test_pkce_login_issues_session_cookie_and_authenticates_api(tmp_path, monkey
         audit = app.state.store.list_audit(action="auth.login")
         assert len(audit) == 1 and audit[0].actor == "user-ada"
 
-        # Tampering with the cookie invalidates the session.
+        # Tampering with the cookie invalidates the session. Change a character in
+        # the middle: the final base64url character carries padding bits, so
+        # swapping it for "A"/"B" can decode to the identical signature bytes.
         good = client.cookies.get(SESSION_COOKIE)
+        middle = len(good) // 2
+        tampered = good[:middle] + ("A" if good[middle] != "A" else "B") + good[middle + 1:]
         client.cookies.clear()
-        client.cookies.set(SESSION_COOKIE, good[:-1] + ("A" if good[-1] != "A" else "B"))
+        client.cookies.set(SESSION_COOKIE, tampered)
         assert client.get("/api/me").status_code == 401
         client.cookies.clear()
         client.cookies.set(SESSION_COOKIE, good)
