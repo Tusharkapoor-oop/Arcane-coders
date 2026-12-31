@@ -15,6 +15,11 @@ _REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._:\-]{1,64}$")
 
 _access_logger = logging.getLogger("amte.access")
 
+# Upper bounds (seconds) for the Prometheus request-duration histogram.
+_DURATION_BUCKETS: tuple[float, ...] = (
+    0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0,
+)
+
 
 def clean_request_id(candidate: str | None) -> str:
     """Accept a well-formed inbound correlation id, otherwise generate a fresh one."""
@@ -36,13 +41,19 @@ class Metrics:
         self._requests: dict[tuple[str, str], int] = defaultdict(int)
         self._duration_sum = 0.0
         self._duration_count = 0
+        self._buckets: list[int] = [0] * len(_DURATION_BUCKETS)
         self._started = time.time()
 
     def observe(self, method: str, status: int, duration_seconds: float) -> None:
+        duration = max(0.0, float(duration_seconds))
         with self._lock:
             self._requests[(str(method).upper()[:8], str(int(status)))] += 1
-            self._duration_sum += max(0.0, float(duration_seconds))
+            self._duration_sum += duration
             self._duration_count += 1
+            for index, bound in enumerate(_DURATION_BUCKETS):
+                if duration <= bound:
+                    self._buckets[index] += 1
+                    break
 
     def render(
         self,
@@ -56,6 +67,7 @@ class Metrics:
             requests = sorted(self._requests.items())
             duration_sum = self._duration_sum
             duration_count = self._duration_count
+            buckets = list(self._buckets)
         lines = [
             "# HELP amte_info Build information.",
             "# TYPE amte_info gauge",
@@ -72,7 +84,16 @@ class Metrics:
             )
         lines += [
             "# HELP amte_http_request_duration_seconds HTTP request handling time.",
-            "# TYPE amte_http_request_duration_seconds summary",
+            "# TYPE amte_http_request_duration_seconds histogram",
+        ]
+        cumulative = 0
+        for bound, count in zip(_DURATION_BUCKETS, buckets, strict=True):
+            cumulative += count
+            lines.append(
+                f'amte_http_request_duration_seconds_bucket{{le="{bound:g}"}} {cumulative}'
+            )
+        lines += [
+            f'amte_http_request_duration_seconds_bucket{{le="+Inf"}} {duration_count}',
             f"amte_http_request_duration_seconds_sum {duration_sum:.6f}",
             f"amte_http_request_duration_seconds_count {duration_count}",
         ]

@@ -77,6 +77,7 @@ def test_new_environment_settings_are_parsed(monkeypatch):
     monkeypatch.setenv("AMTE_METRICS_ENABLED", "0")
     monkeypatch.setenv("AMTE_LOG_JSON", "1")
     monkeypatch.setenv("AMTE_RATE_LIMIT_BACKEND", "DB")
+    monkeypatch.setenv("AMTE_RATE_LIMIT_FAIL_OPEN", "0")
     monkeypatch.setenv("AMTE_SHUTDOWN_GRACE_SECONDS", "2.5")
     monkeypatch.setenv("AMTE_OIDC_CLIENT_ID", "amte-web")
     monkeypatch.setenv("AMTE_OIDC_CLIENT_SECRET", "shh")
@@ -89,6 +90,7 @@ def test_new_environment_settings_are_parsed(monkeypatch):
     assert settings.sandbox_mode == "docker" and settings.sandbox_image == "python:3.13-slim"
     assert settings.metrics_enabled is False and settings.log_json is True
     assert settings.rate_limit_backend == "db" and settings.shutdown_grace_seconds == 2.5
+    assert settings.rate_limit_fail_open is False
     assert settings.oidc_login_configured and settings.session_cookie_secure is True
     assert settings.session_secret == "s" * 40 and settings.session_ttl_seconds == 600
 
@@ -133,6 +135,10 @@ def test_prometheus_metrics_are_aggregate_only_and_can_be_disabled(tmp_path):
         text = res.text
         assert 'amte_info{version="' in text
         assert 'amte_http_requests_total{method="GET",status="200"}' in text
+        assert "# TYPE amte_http_request_duration_seconds histogram" in text
+        assert 'amte_http_request_duration_seconds_bucket{le="0.005"}' in text
+        assert 'amte_http_request_duration_seconds_bucket{le="+Inf"}' in text
+        assert "amte_http_request_duration_seconds_count " in text
         assert 'amte_db_rows{table="tenants"}' in text
         assert "amte_jobs{" in text
         # Aggregate-only: no tenant identifiers or credential material leak into metrics.
@@ -227,6 +233,22 @@ def test_db_rate_limit_is_enforced_across_app_restarts(tmp_path):
     # A fresh process (new app instance) sharing the database keeps the window.
     with TestClient(create_app(settings)) as client:
         assert client.get("/api/meta").status_code == 429
+
+
+def test_sqlite_rate_limiter_can_fail_closed(tmp_path, monkeypatch):
+    import sqlite3
+
+    db = tmp_path / "limits.db"
+    Store(db)
+    def broken_connect():
+        raise sqlite3.OperationalError("boom")
+
+    broken = SqliteRateLimiter(db, 5)
+    monkeypatch.setattr(broken, "_connect", broken_connect)
+    assert broken.check("10.0.0.1") is None  # default: availability over strictness
+    strict = SqliteRateLimiter(db, 5, fail_open=False)
+    monkeypatch.setattr(strict, "_connect", broken_connect)
+    assert strict.check("10.0.0.1") == 1.0  # fail closed -> 429 Retry-After: 1
 
 
 # ------------------------------------------------------------ retention/health

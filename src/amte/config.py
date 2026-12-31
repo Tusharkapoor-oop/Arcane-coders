@@ -118,6 +118,8 @@ class Settings:
     log_json: bool = False
     # "memory" (per process) or "db" (shared SQLite sliding window for multi-worker).
     rate_limit_backend: str = "memory"
+    # When the shared DB limiter errors: True allows the request, False denies it (429).
+    rate_limit_fail_open: bool = True
     shutdown_grace_seconds: float = 5.0
     # Candidate-code sandbox: "local" (isolated subprocess) or "docker" (container).
     sandbox_mode: str = "local"
@@ -205,6 +207,7 @@ class Settings:
             metrics_enabled=_bool_env("AMTE_METRICS_ENABLED", True),
             log_json=_bool_env("AMTE_LOG_JSON", False),
             rate_limit_backend=(os.environ.get("AMTE_RATE_LIMIT_BACKEND") or "memory").strip().lower() or "memory",
+            rate_limit_fail_open=_bool_env("AMTE_RATE_LIMIT_FAIL_OPEN", True),
             shutdown_grace_seconds=max(0.0, _float_env("AMTE_SHUTDOWN_GRACE_SECONDS", 5.0)),
             sandbox_mode=(os.environ.get("AMTE_SANDBOX_MODE") or "local").strip().lower() or "local",
             sandbox_image=(os.environ.get("AMTE_SANDBOX_IMAGE") or "python:3.12-alpine").strip()

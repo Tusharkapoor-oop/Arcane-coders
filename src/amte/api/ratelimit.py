@@ -24,10 +24,13 @@ class SqliteRateLimiter:
         db_path: Path | str,
         limit_per_minute: int,
         window_seconds: float = 60.0,
+        *,
+        fail_open: bool = True,
     ) -> None:
         self._db_path = str(db_path)
         self.limit = max(0, int(limit_per_minute))
         self.window = float(window_seconds)
+        self.fail_open = bool(fail_open)
         self._lock = threading.Lock()
         self._last_cleanup = 0.0
 
@@ -73,7 +76,11 @@ class SqliteRateLimiter:
                 finally:
                     conn.close()
             except sqlite3.Error:
-                # Availability over strictness: the API still enforces authentication
-                # and quotas; a transient limiter failure must not lock everyone out.
-                logger.exception("shared rate limiter failed; allowing the request")
-                return None
+                # Default is availability over strictness (auth and quotas still apply).
+                # With fail_open=False a broken limiter denies traffic instead, returning
+                # a retry-after so the middleware answers 429 rather than unlimited access.
+                if self.fail_open:
+                    logger.exception("shared rate limiter failed; allowing the request")
+                    return None
+                logger.exception("shared rate limiter failed; denying the request (fail closed)")
+                return 1.0

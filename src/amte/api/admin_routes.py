@@ -11,6 +11,7 @@ from amte.admin_schemas import (
     ApiKeyCreateRequest,
     ApiKeyInfo,
     ApiKeyRevoked,
+    ApiKeyRotateRequest,
     AuditEntry,
     MeResponse,
     PruneRequest,
@@ -71,7 +72,11 @@ def register_admin_routes(app: FastAPI, *, store: Store, settings: Settings) -> 
         scoped = scoped_store(store, who)
         try:
             info, plaintext = scoped.create_api_key(
-                who.tenant_id, req.name, req.role, created_by=who.subject
+                who.tenant_id,
+                req.name,
+                req.role,
+                created_by=who.subject,
+                expires_in_days=req.expires_in_days,
             )
         except KeyError as exc:
             raise HTTPException(status_code=404, detail="tenant not found") from exc
@@ -79,7 +84,8 @@ def register_admin_routes(app: FastAPI, *, store: Store, settings: Settings) -> 
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         record_audit(
             scoped, who, "api_key.create", resource_type="api_key", resource_id=info.id,
-            detail={"name": info.name, "role": info.role, "prefix": info.prefix},
+            detail={"name": info.name, "role": info.role, "prefix": info.prefix,
+                    "expires_at": info.expires_at},
         )
         return ApiKeyCreated(**info.model_dump(), key=plaintext)
 
@@ -92,6 +98,32 @@ def register_admin_routes(app: FastAPI, *, store: Store, settings: Settings) -> 
             scoped, who, "api_key.revoke", resource_type="api_key", resource_id=key_id
         )
         return ApiKeyRevoked(revoked=True, id=key_id)
+
+    @app.post("/api/admin/api-keys/{key_id}/rotate", response_model=ApiKeyCreated, status_code=201)
+    def rotate_api_key(
+        key_id: str,
+        req: ApiKeyRotateRequest | None = None,
+        who: Principal = Depends(require_admin),
+    ) -> ApiKeyCreated:
+        """Issue a replacement key and revoke the old one in one transaction."""
+        scoped = scoped_store(store, who)
+        try:
+            rotated = scoped.rotate_api_key(
+                key_id,
+                created_by=who.subject,
+                expires_in_days=req.expires_in_days if req is not None else None,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        if rotated is None:
+            raise HTTPException(status_code=404, detail="API key not found")
+        info, plaintext = rotated
+        record_audit(
+            scoped, who, "api_key.rotate", resource_type="api_key", resource_id=info.id,
+            detail={"rotated_from": key_id, "name": info.name, "role": info.role,
+                    "prefix": info.prefix, "expires_at": info.expires_at},
+        )
+        return ApiKeyCreated(**info.model_dump(), key=plaintext)
 
     # ---------------------------------------------------------------- tenants
     @app.get("/api/admin/tenants", response_model=list[TenantInfo])

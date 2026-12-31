@@ -374,12 +374,20 @@ def cmd_tenant_list(args: argparse.Namespace) -> int:
 def cmd_key_create(args: argparse.Namespace) -> int:
     store, _ = _store()
     try:
-        info, key = store.create_api_key(args.tenant_id, args.name, args.role, created_by="cli")
+        info, key = store.create_api_key(
+            args.tenant_id,
+            args.name,
+            args.role,
+            created_by="cli",
+            expires_in_days=args.expires_in_days,
+        )
     except (KeyError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
     print(f"created API key {info.id} for tenant {info.tenant_id} role={info.role}")
     print(f"key: {key}")
+    if info.expires_at:
+        print(f"expires: {info.expires_at}")
     print("store this key now; it is not shown again")
     return 0
 
@@ -388,7 +396,10 @@ def cmd_key_list(args: argparse.Namespace) -> int:
     store, _ = _store()
     for info in store.list_api_keys(args.tenant_id):
         state = "revoked" if info.revoked_at else "active"
-        print(f"{info.id}  {info.prefix}  {info.role}  {state}  last_used={info.last_used_at or '-'}  {info.name}")
+        print(
+            f"{info.id}  {info.prefix}  {info.role}  {state}  last_used={info.last_used_at or '-'}  "
+            f"expires={info.expires_at or '-'}  {info.name}"
+        )
     return 0
 
 
@@ -398,4 +409,28 @@ def cmd_key_revoke(args: argparse.Namespace) -> int:
         print("API key not found or already revoked", file=sys.stderr)
         return 1
     print(f"revoked {args.key_id}")
+    return 0
+
+
+def cmd_key_rotate(args: argparse.Namespace) -> int:
+    store, _ = _store()
+    try:
+        rotated = store.rotate_api_key(
+            args.key_id,
+            tenant_id=args.tenant_id,
+            created_by="cli",
+            expires_in_days=args.expires_in_days,
+        )
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    if rotated is None:
+        print("API key not found", file=sys.stderr)
+        return 1
+    info, key = rotated
+    print(f"rotated {args.key_id} -> {info.id} for tenant {info.tenant_id} role={info.role}")
+    print(f"key: {key}")
+    if info.expires_at:
+        print(f"expires: {info.expires_at}")
+    print("store this key now; it is not shown again")
     return 0

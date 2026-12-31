@@ -258,6 +258,15 @@ _MIGRATIONS: list[tuple[int, list[str]]] = [
             "CREATE INDEX IF NOT EXISTS idx_idempotency_expires ON idempotency_keys(expires_at)",
         ],
     ),
+    (
+        8,
+        [
+            # API-key expiry and rotation lineage. Keys without expiry keep NULL.
+            "ALTER TABLE api_keys ADD COLUMN expires_at TEXT",
+            "ALTER TABLE api_keys ADD COLUMN rotated_from TEXT",
+            "CREATE INDEX IF NOT EXISTS idx_api_keys_expires ON api_keys(expires_at)",
+        ],
+    ),
 ]
 
 LATEST_SCHEMA_VERSION = _MIGRATIONS[-1][0]

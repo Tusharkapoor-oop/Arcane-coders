@@ -64,6 +64,16 @@ class ApiKeyCreateRequest(BaseModel):
 
     name: str = Field(min_length=1, max_length=120)
     role: Literal["viewer", "author", "admin"] = "author"
+    # Optional TTL in days; omitted keys never expire until revoked.
+    expires_in_days: int | None = Field(default=None, ge=1, le=3650)
+
+
+class ApiKeyRotateRequest(BaseModel):
+    """Optional body for rotation: override expiry or inherit the old key's."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    expires_in_days: int | None = Field(default=None, ge=1, le=3650)
 
 
 class ApiKeyInfo(BaseModel):
@@ -76,6 +86,8 @@ class ApiKeyInfo(BaseModel):
     created_by: str | None = None
     last_used_at: str | None = None
     revoked_at: str | None = None
+    expires_at: str | None = None
+    rotated_from: str | None = None
 
 
 class ApiKeyCreated(ApiKeyInfo):

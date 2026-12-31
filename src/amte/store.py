@@ -34,6 +34,7 @@ from amte.schemas import (
     RunReport,
     RunSummary,
 )
+from amte.store_apikeys import ApiKeysMixin
 from amte.store_findings import FindingsMixin
 from amte.store_idempotency import IdempotencyMixin
 from amte.store_jobs import JobsMixin
@@ -48,7 +49,13 @@ _SQLITE_MAX_INT = 2**63 - 1
 
 
 class Store(
-    TenancyMixin, FindingsMixin, JobsMixin, MaintenanceMixin, SessionsMixin, IdempotencyMixin
+    TenancyMixin,
+    ApiKeysMixin,
+    FindingsMixin,
+    JobsMixin,
+    MaintenanceMixin,
+    SessionsMixin,
+    IdempotencyMixin,
 ):
     """Tenant-scoped data access.
 

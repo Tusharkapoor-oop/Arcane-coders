@@ -66,10 +66,12 @@ amte prune [--runs-days N] [--audit-days N] [--jobs-days N] [--tenant ID] [--dry
 amte tenant-create <id> --name <name> [--max-items 1000]
                 [--max-runs-per-day 500] [--max-pending-jobs 8]
 amte tenant-list                List tenants and their quotas
-amte key-create <tenant> --name <label> [--role viewer|author|admin]
+amte key-create <tenant> --name <label> [--role viewer|author|admin] [--expires-in-days N]
                                 Create a tenant API key (plaintext printed once)
-amte key-list <tenant>          List a tenant's API keys (prefixes only, no secrets)
-amte key-revoke <tenant> <key_id>
+amte key-list <tenant>          List a tenant's API keys (prefix/role/expiry, no secrets)
+amte key-revoke <tenant> <key_id>   Revoke a key immediately
+amte key-rotate <tenant> <key_id> [--expires-in-days N]
+                                Replace a key with a fresh secret (old key revoked)
 amte serve [--host 127.0.0.1] [--port 8000] [--insecure-open]
 ```
 
@@ -115,13 +117,9 @@ Configure the LLM grader via environment variables or a local `.env`
 
 ```
 AMTE_LLM_BASE_URL=https://api.example.com/v1
-AMTE_LLM_API_KEY=...
-AMTE_LLM_MODEL=...
-AMTE_LLM_TIMEOUT=45
-AMTE_LLM_MAX_RETRIES=2
-AMTE_LLM_MAX_TOKENS=800
-AMTE_LLM_REDACT_PII=1
-AMTE_LLM_ALLOW_INSECURE=0
+AMTE_LLM_API_KEY=...  AMTE_LLM_MODEL=...
+AMTE_LLM_TIMEOUT=45  AMTE_LLM_MAX_RETRIES=2  AMTE_LLM_MAX_TOKENS=800
+AMTE_LLM_REDACT_PII=1  AMTE_LLM_ALLOW_INSECURE=0
 ```
 
 Other settings (see `.env.example`):
@@ -163,26 +161,20 @@ overriding existing environment variables.
 `python -m amte serve` serves a dependency-free SPA from `src/amte/frontend/`
 (packaged inside the wheel; override with `AMTE_FRONTEND_DIR` if needed):
 
-- **Sidebar / item detail** — assessment list with type, version and run
-  count; question, reference answer, rubric criteria and signals.
-- **Run configuration** — family checkboxes, grader profile (LLM disabled when
-  unconfigured), tolerance, and optional **Run in background** (polls
-  `/api/jobs/{id}` and loads the result when done).
-- **API key button** — stores a key for the current tab only (`sessionStorage`),
-  sent as `X-API-Key`.
-- **Report** — baseline strip, counters (robustness score, per-family
-  breakdown), findings with severity, expected/observed/why/action, evidence
-  (score bars, changed criteria, mutation diff, injection snippet, edge-case
-  table), JSON/CSV export and faculty labels.
-- **Regression and history** — click any run to inspect it; the panel matches
-  it against the previous run.
-- **Review metrics and suite audit** — precision by family/profile across
-  stored runs; run one configuration on every assessment for a worst-first
-  ranking.
-- **New / edit assessment** — modal with focus trap/restore, JSON textareas and
-  `role="alert"` validation; inapplicable families are disabled in the run
-  form.
-- **Version changes** — field-level diff (`added`/`removed`/`changed`) in a modal.
+- **Sidebar / item detail** — assessment list (type, version, run count);
+  question, reference answer, rubric criteria and signals.
+- **Run configuration** — families, grader profile (LLM disabled if unconfigured),
+  tolerance, and optional **Run in background** (polls `/api/jobs/{id}`).
+- **API key button** — stores a key for this tab only (`sessionStorage`), sent as `X-API-Key`.
+- **Report** — baseline strip, counters (robustness, per-family breakdown), findings
+  (severity, expected/observed/why/action, evidence), JSON/CSV export, labels.
+- **History and regression** — click any run to inspect it; the panel matches it
+  against the previous run.
+- **Review metrics and suite audit** — precision by family/profile; run one
+  configuration on every assessment for a worst-first ranking.
+- **Assessments and versions** — modal editor (focus trap/restore, JSON textareas,
+  `role="alert"` validation, inapplicable families disabled) and field-level
+  version diff (`added`/`removed`/`changed`).
 
 The UI builds DOM via `textContent`/`createElement` only (no `innerHTML`), with
 no inline scripts or `style` attributes (score bars use CSSOM properties), under
@@ -229,8 +221,9 @@ enabled with `AMTE_EXPOSE_DOCS=1` (`/api/docs`, `/api/openapi.json`).
 | POST | `/api/audit` | Suite audit `{item_ids?, config?}`: runs and persists each assessment, returns worst-first ranking |
 | GET | `/api/admin/audit?limit=&before_id=&action=` | Tenant audit log, newest first (admin) |
 | GET | `/api/admin/audit/verify` | Verify the audit hash chain (`seq`/`chain_hash`); platform admins check every tenant |
-| GET/POST | `/api/admin/api-keys` | List / create tenant API keys (`{name, role}`; plaintext `key` returned once) (admin) |
-| DELETE | `/api/admin/api-keys/{key_id}` | Revoke a tenant API key (admin) |
+| GET/POST | `/api/admin/api-keys` | List / create tenant API keys (`{name, role, expires_in_days?}`; plaintext `key` once) (admin) |
+| DELETE | `/api/admin/api-keys/{key_id}` | Revoke a tenant API key immediately (admin) |
+| POST | `/api/admin/api-keys/{key_id}/rotate` | Replace an active key with a fresh secret, revoking the old one (`expires_in_days?` overrides; default inherits) (admin) |
 | GET/POST | `/api/admin/tenants` | List / create tenants with quotas (platform_admin) |
 | GET/PATCH | `/api/admin/tenants/{tenant_id}` | Tenant details / edit name and quotas (platform_admin) |
 | POST | `/api/admin/maintenance/prune` | Retention prune for runs/audit/finished jobs; dry-run by default (platform_admin) |
@@ -242,8 +235,8 @@ All `/api/*` routes are also served under the versioned alias `/api/v1/*`
 (responses carry `X-API-Version: v1`). Every response includes `X-Request-ID`
 (echoing a well-formed inbound value or generating one), a structured access
 log line is emitted per request (never query strings or credentials), and
-`/metrics` exposes request counters, latency, uptime, row counts and job counts;
-it is rate-limited and, when authentication is configured, requires the same
+`/metrics` exposes request counters, a latency histogram, uptime, row and job
+counts; it is rate-limited and, when authentication is configured, requires the same
 API key/session/JWT as `/api/*` because the row counts are cross-tenant.
 
 Request bodies are strictly validated (pydantic v2, `extra="forbid"`, length
@@ -274,7 +267,7 @@ responses release the reservation so the client can retry. Records live in the
 ### Tenancy, roles and identity
 
 Every item, version, run, case, finding, job, API key, audit entry and label is
-scoped to a tenant (`tenant_id`; schema v7). The built-in `default` tenant owns
+scoped to a tenant (`tenant_id`; schema v8). The built-in `default` tenant owns
 all data created before tenancy and all local/legacy usage.
 
 - **Roles:** `viewer` (read), `author` (create/update/run/label/seed/import/audit),
@@ -282,8 +275,12 @@ all data created before tenancy and all local/legacy usage.
   management). Insufficient role → `403`; missing/invalid credentials → `401`.
 - **Database API keys:** `amte_<prefix>_<secret>` tokens are stored only as a
   SHA-256 hash in `api_keys`; the plaintext is shown once at creation. Keys are
-  tenant-bound, carry a role, and can be revoked immediately (revoked/unknown
-  keys → `401`). Create them with `amte key-create` or `POST /api/admin/api-keys`.
+  tenant-bound, carry a role, can optionally expire (`expires_in_days`, 1-3650;
+  expired keys fail authentication and free their quota slot), and can be
+  revoked or rotated immediately (`POST /api/admin/api-keys/{key_id}/rotate`
+  revokes the old key and returns a new secret in one transaction, recording
+  `rotated_from`); revoked/expired/unknown keys → `401`. Create them with
+  `amte key-create` or `POST /api/admin/api-keys`.
 - **OIDC / JWT bearer tokens:** set `AMTE_OIDC_ISSUER`, `AMTE_OIDC_AUDIENCE` and
   `AMTE_OIDC_JWKS_URL` (HTTPS; loopback HTTP allowed) or `AMTE_OIDC_JWKS_JSON`.
   Only asymmetric algorithms (`RS*`/`ES*`/`PS*`/`EdDSA`, default `RS256,ES256`)
@@ -317,7 +314,7 @@ all data created before tenancy and all local/legacy usage.
   `max_pending_jobs` (active background jobs). `0` disables a quota. Exceeding
   one returns `429` with a clear `detail` (`Retry-After` for run/job limits).
 - **Audit log:** `item.create/update/delete/export`, `items.import/export/seed`,
-  `run.create/delete/export`, `finding.label`, `audit.run`, `api_key.create/revoke`,
+  `run.create/delete/export`, `finding.label`, `audit.run`, `api_key.create/revoke/rotate`,
   `tenant.create/update`, `job.cancel`, `auth.login` and `maintenance.prune` are
   recorded in `audit_log` with actor, role and tenant and exposed read-only via
   `GET /api/admin/audit` (admin, tenant-scoped). `audit_log` is append-only
@@ -332,10 +329,11 @@ all data created before tenancy and all local/legacy usage.
 src/amte/
   config.py, schemas.py, transfer_schemas.py, admin_schemas.py
                                 settings + .env loader (AMTE_ENV, OIDC); pydantic contracts
-  schema.py, dbutil.py          SQLite migrations (v1-v7), tenancy constants, JSON/UTC helpers
+  schema.py, dbutil.py          SQLite migrations (v1-v8), tenancy constants, JSON/UTC helpers
   audit_chain.py                keyed hash chain + verification for the audit log
   store.py                      tenant-scoped SQLite persistence, online backup + mixins:
-  store_tenancy.py              tenants, hashed API keys, chained audit log, quota counts
+  store_tenancy.py              tenants, chained audit log, quota counts
+  store_apikeys.py              hashed API keys: expiry, rotation, verification
   store_findings.py             finding lookups and reviewer labelling
   store_jobs.py                 durable job journal + cross-process cancel flags
   store_idempotency.py          Idempotency-Key reservation, replay and expiry
@@ -389,7 +387,7 @@ tests/                          pytest suite (unit, API, CLI, regression, securi
 - Background jobs (`?background=true`) execute on a bounded thread pool with a
   capped queue (`AMTE_MAX_PENDING_JOBS`; excess submissions return `503` +
   `Retry-After`). Every status transition is journaled to the `jobs` table
-  (schema v7), so jobs survive restarts and stay queryable; jobs left
+  (schema v8), so jobs survive restarts and stay queryable; jobs left
   `queued`/`running` by a dead process are resolved at startup (cancelled when
   a cancel was requested, otherwise `failed`). Cancel is cooperative and
   cross-process: the request sets `cancel_requested` in the journal, queued
@@ -450,8 +448,9 @@ tests/                          pytest suite (unit, API, CLI, regression, securi
   `Retry-After`). Behind a reverse proxy every client shares one bucket — raise
   the limit or rate-limit at the proxy. The default limiter is per-process; set
   `AMTE_RATE_LIMIT_BACKEND=db` to share the window via the `rate_limits` table
-  (fails open on a DB error, while auth and quotas still apply). A full client
-  table evicts expired buckets first, then only the oldest bucket.
+  (fails open on a DB error while auth and quotas still apply; set
+  `AMTE_RATE_LIMIT_FAIL_OPEN=0` to deny with 429 instead). A full client table
+  evicts expired buckets first, then only the oldest bucket.
 - **Production gates:** `AMTE_ENV=production` refuses to start without
   authentication, without `AMTE_SESSION_SECRET` when OIDC login is configured,
   or with `AMTE_OIDC_ALLOW_INSECURE=1`/`AMTE_LLM_ALLOW_INSECURE=1`; session
@@ -477,11 +476,12 @@ node --test tests/frontend/logic.test.mjs tests/frontend/motion.test.mjs
 The suite covers text utilities, schemas, mutagens, graders (deterministic,
 sandbox guard/escape/resource limits, mocked LLM adapter), runner/oracles/run
 budget, regression, metrics, suite audit, version diff, import/export, store
-migrations (v3→v4, v5→v6, v6→v7 chains) and backup, tenancy and identity
-(RS256 OIDC/JWKS, roles/tenant/aud/exp/alg rejection, API-key lifecycle,
-cross-tenant isolation, quotas, production startup guard), operations
-(readiness, Prometheus metrics, `/api/v1` alias, request ids, pagination,
-shared SQLite limiter, prune dry-run/delete, integrity check, backup/restore,
+migrations (v3→v4, v5→v6, v6→v7, v7→v8 chains) and backup, tenancy and identity
+(RS256 OIDC/JWKS, roles/tenant/aud/exp/alg rejection, API-key lifecycle with
+expiry/rotation, cross-tenant isolation, quotas, production startup guard),
+operations (readiness, Prometheus metrics incl. latency histogram, `/api/v1`
+alias, request ids, pagination, shared SQLite limiter and fail-closed mode,
+prune dry-run/delete, integrity check, backup/restore,
 durable job journal/restart recovery/cross-worker cancel, `Idempotency-Key`
 replay/conflict/expiry, a static tenant-SQL guard, revocable sessions and
 single-use OIDC state, append-only audit hash chain + prune guard and the

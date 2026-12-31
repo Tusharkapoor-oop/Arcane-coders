@@ -129,7 +129,11 @@ def _error_response(status: int, detail: str, *, path: str, headers: dict[str, s
 def _build_rate_limiter(settings: Settings) -> RateLimiter | SqliteRateLimiter:
     backend = (settings.rate_limit_backend or "memory").strip().lower()
     if backend == "db":
-        return SqliteRateLimiter(settings.db_path, settings.rate_limit_per_minute)
+        return SqliteRateLimiter(
+            settings.db_path,
+            settings.rate_limit_per_minute,
+            fail_open=settings.rate_limit_fail_open,
+        )
     if backend != "memory":
         raise ValueError("AMTE_RATE_LIMIT_BACKEND must be 'memory' or 'db'")
     return RateLimiter(settings.rate_limit_per_minute)

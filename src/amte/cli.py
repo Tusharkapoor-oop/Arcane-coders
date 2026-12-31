@@ -12,6 +12,7 @@ from amte.cli_commands import (
     cmd_key_create,
     cmd_key_list,
     cmd_key_revoke,
+    cmd_key_rotate,
     cmd_list,
     cmd_metrics,
     cmd_prune,
@@ -100,6 +101,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_kc.add_argument("tenant_id")
     p_kc.add_argument("--name", required=True)
     p_kc.add_argument("--role", default="author", choices=["viewer", "author", "admin"])
+    p_kc.add_argument("--expires-in-days", type=int, default=None, help="optional expiry (1-3650 days)")
     p_kc.set_defaults(func=cmd_key_create)
 
     p_kl = sub.add_parser("key-list", help="list a tenant's API keys (no secrets)")
@@ -110,6 +112,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_kr.add_argument("tenant_id")
     p_kr.add_argument("key_id")
     p_kr.set_defaults(func=cmd_key_revoke)
+
+    p_krot = sub.add_parser("key-rotate", help="replace an API key with a new secret (old key revoked)")
+    p_krot.add_argument("tenant_id")
+    p_krot.add_argument("key_id")
+    p_krot.add_argument("--expires-in-days", type=int, default=None, help="optional expiry (1-3650 days)")
+    p_krot.set_defaults(func=cmd_key_rotate)
 
     p_serve = sub.add_parser("serve", help="start the API and web UI")
     p_serve.add_argument("--host", default="127.0.0.1")

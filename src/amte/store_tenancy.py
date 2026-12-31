@@ -1,19 +1,18 @@
-"""Tenant, API-key and audit-log persistence (mixin for :class:`amte.store.Store`)."""
+"""Tenant and audit-log persistence (mixin for :class:`amte.store.Store`).
+
+API-key hashing, expiry and rotation live in :mod:`amte.store_apikeys`.
+"""
 from __future__ import annotations
 
-import hashlib
-import hmac
 import json
 import secrets
 import sqlite3
-import uuid
 from contextlib import AbstractContextManager
-from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from amte.admin_schemas import ApiKeyInfo, AuditEntry, TenantInfo
+from amte.admin_schemas import AuditEntry, TenantInfo
 from amte.audit_chain import GENESIS, compute_chain_hash, verify_chain
-from amte.dbutil import dumps, utc_now
+from amte.dbutil import clean_text, dumps, utc_now
 from amte.schema import (
     DEFAULT_MAX_ITEMS,
     DEFAULT_MAX_PENDING_JOBS,
@@ -21,38 +20,9 @@ from amte.schema import (
     TENANT_ID_RE,
 )
 
-_KEY_ROLES = {"viewer", "author", "admin"}
-_MAX_ACTIVE_KEYS_PER_TENANT = 100
-_LAST_USED_REFRESH_SECONDS = 300.0
-_API_KEY_PREFIX = "amte_"
-
-
-def hash_api_key(key: str) -> str:
-    """API keys are 256-bit random tokens; a plain SHA-256 index is sufficient."""
-    return hashlib.sha256(key.encode("utf-8", "replace")).hexdigest()
-
-
-@dataclass(frozen=True)
-class ApiKeyAuth:
-    tenant_id: str
-    key_id: str
-    name: str
-    role: str
-
-
-def _clean_text(value: str, field: str, max_length: int) -> str:
-    text = (value or "").strip()
-    if not text or len(text) > max_length:
-        raise ValueError(f"{field} must be 1-{max_length} characters")
-    try:
-        text.encode("utf-8")
-    except UnicodeEncodeError as exc:
-        raise ValueError(f"{field} contains an unpaired surrogate") from exc
-    return text
-
 
 class TenancyMixin:
-    """Tenant CRUD, tenant-scoped API keys and the append-only audit log."""
+    """Tenant CRUD and the append-only, hash-chained audit log."""
 
     tenant_id: str
     audit_env_key: bytes | None
@@ -97,7 +67,7 @@ class TenancyMixin:
     ) -> TenantInfo:
         if not isinstance(tenant_id, str) or not TENANT_ID_RE.match(tenant_id):
             raise ValueError("tenant id must match ^[a-z0-9][a-z0-9_-]{1,63}$")
-        clean_name = _clean_text(name, "tenant name", 120)
+        clean_name = clean_text(name, "tenant name", 120)
         now = utc_now()
         with self._conn() as conn:
             if conn.execute("SELECT 1 FROM tenants WHERE id = ?", (tenant_id,)).fetchone():
@@ -127,7 +97,7 @@ class TenancyMixin:
         max_pending_jobs: int | None = None,
     ) -> TenantInfo | None:
         """Update a tenant's name and/or quotas. Returns None when the tenant does not exist."""
-        clean_name = _clean_text(name, "tenant name", 120) if name is not None else None
+        clean_name = clean_text(name, "tenant name", 120) if name is not None else None
         with self._conn() as conn:
             cursor = conn.execute(
                 "UPDATE tenants SET name = COALESCE(?, name), max_items = COALESCE(?, max_items), "
@@ -145,96 +115,6 @@ class TenancyMixin:
                 return None
             row = conn.execute("SELECT * FROM tenants WHERE id = ?", (tenant_id,)).fetchone()
         return self._tenant_from_row(row) if row else None
-
-    # -------------------------------------------------------------- API keys
-    @staticmethod
-    def _api_key_from_row(row: sqlite3.Row) -> ApiKeyInfo:
-        return ApiKeyInfo(
-            id=row["id"],
-            tenant_id=row["tenant_id"],
-            name=row["name"],
-            prefix=row["prefix"],
-            role=row["role"],
-            created_at=row["created_at"],
-            created_by=row["created_by"],
-            last_used_at=row["last_used_at"],
-            revoked_at=row["revoked_at"],
-        )
-
-    def create_api_key(
-        self, tenant_id: str, name: str, role: str, *, created_by: str | None = None
-    ) -> tuple[ApiKeyInfo, str]:
-        """Create a tenant-scoped key. The plaintext is returned once and never stored."""
-        if role not in _KEY_ROLES:
-            raise ValueError(f"invalid API key role: {role!r}")
-        clean_name = _clean_text(name, "API key name", 120)
-        prefix = secrets.token_hex(4)
-        plaintext = f"{_API_KEY_PREFIX}{prefix}_{secrets.token_urlsafe(32)}"
-        key_id = "key_" + uuid.uuid4().hex[:12]
-        now = utc_now()
-        with self._conn() as conn:
-            if not conn.execute("SELECT 1 FROM tenants WHERE id = ?", (tenant_id,)).fetchone():
-                raise KeyError(tenant_id)
-            active = conn.execute(
-                "SELECT COUNT(*) AS n FROM api_keys WHERE tenant_id = ? AND revoked_at IS NULL",
-                (tenant_id,),
-            ).fetchone()["n"]
-            if int(active) >= _MAX_ACTIVE_KEYS_PER_TENANT:
-                raise ValueError("tenant has too many active API keys; revoke unused keys first")
-            conn.execute(
-                "INSERT INTO api_keys (id, tenant_id, name, prefix, key_hash, role, created_at, created_by) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                (key_id, tenant_id, clean_name, prefix, hash_api_key(plaintext), role, now, created_by),
-            )
-        info = ApiKeyInfo(
-            id=key_id,
-            tenant_id=tenant_id,
-            name=clean_name,
-            prefix=prefix,
-            role=role,
-            created_at=now,
-            created_by=created_by,
-            last_used_at=None,
-            revoked_at=None,
-        )
-        return info, plaintext
-
-    def list_api_keys(self, tenant_id: str | None = None) -> list[ApiKeyInfo]:
-        scope = self.tenant_id if tenant_id is None else tenant_id
-        with self._conn() as conn:
-            rows = conn.execute(
-                "SELECT * FROM api_keys WHERE tenant_id = ? ORDER BY created_at ASC, rowid ASC", (scope,)
-            ).fetchall()
-        return [self._api_key_from_row(row) for row in rows]
-
-    def revoke_api_key(self, key_id: str, tenant_id: str | None = None) -> bool:
-        scope = self.tenant_id if tenant_id is None else tenant_id
-        now = utc_now()
-        with self._conn() as conn:
-            cursor = conn.execute(
-                "UPDATE api_keys SET revoked_at = ? WHERE id = ? AND tenant_id = ? AND revoked_at IS NULL",
-                (now, key_id, scope),
-            )
-            return cursor.rowcount > 0
-
-    def authenticate_api_key(self, presented: str) -> ApiKeyAuth | None:
-        """Resolve a presented key to its tenant and role (cross-tenant lookup by hash)."""
-        if not presented or len(presented) > 512:
-            return None
-        digest = hash_api_key(presented)
-        now = utc_now()
-        with self._conn() as conn:
-            row = conn.execute("SELECT * FROM api_keys WHERE key_hash = ?", (digest,)).fetchone()
-            if row is None or row["revoked_at"] is not None:
-                return None
-            if not hmac.compare_digest(str(row["key_hash"]), digest):
-                return None
-            last_used = row["last_used_at"]
-            if last_used is None or _is_stale(last_used, now):
-                conn.execute("UPDATE api_keys SET last_used_at = ? WHERE id = ?", (now, row["id"]))
-        return ApiKeyAuth(
-            tenant_id=row["tenant_id"], key_id=row["id"], name=row["name"], role=row["role"]
-        )
 
     # -------------------------------------------------------------- audit log
     def _audit_key(self, conn: sqlite3.Connection) -> bytes:
@@ -396,20 +276,3 @@ class TenancyMixin:
                 "SELECT COUNT(*) AS n FROM runs WHERE tenant_id = ? AND created_at >= ?", (scope, since_iso)
             ).fetchone()
         return int(row["n"])
-
-
-def _is_stale(last_used_iso: str, now_iso: str) -> bool:
-    # Both values use utc_now()'s fixed-width ISO-8601 UTC format, so string
-    # comparison is chronological. Fall back to refreshing on malformed values.
-    try:
-        last_epoch = _iso_epoch(last_used_iso)
-        now_epoch = _iso_epoch(now_iso)
-    except ValueError:
-        return True
-    return (now_epoch - last_epoch) >= _LAST_USED_REFRESH_SECONDS
-
-
-def _iso_epoch(value: str) -> float:
-    from datetime import datetime
-
-    return datetime.fromisoformat(value).timestamp()
