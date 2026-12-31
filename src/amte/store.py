@@ -12,6 +12,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
+from amte.audit_chain import audit_key_from_env
 from amte.dbutil import dumps as _dumps
 from amte.dbutil import utc_now
 from amte.schema import (
@@ -36,6 +37,7 @@ from amte.schemas import (
 from amte.store_findings import FindingsMixin
 from amte.store_jobs import JobsMixin
 from amte.store_maintenance import MaintenanceMixin
+from amte.store_sessions import SessionsMixin
 from amte.store_tenancy import TenancyMixin
 
 __all__ = ["LATEST_SCHEMA_VERSION", "Store", "utc_now"]
@@ -44,7 +46,7 @@ _EXPLICIT_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_\-]{1,63}$")
 _SQLITE_MAX_INT = 2**63 - 1
 
 
-class Store(TenancyMixin, FindingsMixin, JobsMixin, MaintenanceMixin):
+class Store(TenancyMixin, FindingsMixin, JobsMixin, MaintenanceMixin, SessionsMixin):
     """Tenant-scoped data access.
 
     Each ``Store`` instance is bound to one ``tenant_id`` (the default is the
@@ -53,11 +55,15 @@ class Store(TenancyMixin, FindingsMixin, JobsMixin, MaintenanceMixin):
     bound tenant so a caller can never read or mutate another tenant's data.
     """
 
-    def __init__(self, db_path: Path | str, tenant_id: str = DEFAULT_TENANT) -> None:
+    def __init__(
+        self, db_path: Path | str, tenant_id: str = DEFAULT_TENANT, *, audit_key: str | None = None
+    ) -> None:
         if not isinstance(tenant_id, str) or not TENANT_ID_RE.match(tenant_id):
             raise ValueError("invalid tenant id")
         self.db_path = Path(db_path)
         self.tenant_id = tenant_id
+        # External chain key (AMTE_AUDIT_KEY); when unset the key lives in the DB.
+        self.audit_env_key = audit_key_from_env(audit_key)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.init_schema()
 
@@ -245,10 +251,8 @@ class Store(TenancyMixin, FindingsMixin, JobsMixin, MaintenanceMixin):
                 updated_at=item["updated_at"],
             )
 
-    def list_items(self) -> list[ItemSummary]:
-        with self._conn() as conn:
-            rows = conn.execute(
-                """
+    def list_items(self, *, limit: int | None = None, offset: int = 0) -> list[ItemSummary]:
+        sql = """
                 SELECT i.id, i.updated_at, v.version, v.spec_json,
                        (SELECT COUNT(*) FROM runs r
                          WHERE r.tenant_id = i.tenant_id AND r.item_id = i.id) AS run_count
@@ -258,9 +262,14 @@ class Store(TenancyMixin, FindingsMixin, JobsMixin, MaintenanceMixin):
                                    WHERE tenant_id = i.tenant_id AND item_id = i.id)
                 WHERE i.tenant_id = ?
                 ORDER BY i.updated_at DESC, i.id ASC
-                """,
-                (self.tenant_id,),
-            ).fetchall()
+                """
+        params: list[Any] = [self.tenant_id]
+        if limit is not None or offset:
+            sql += " LIMIT ? OFFSET ?"
+            # SQLite treats LIMIT -1 as "no limit" while still applying OFFSET.
+            params.extend([-1 if limit is None else max(0, int(limit)), max(0, int(offset))])
+        with self._conn() as conn:
+            rows = conn.execute(sql, params).fetchall()
         out = []
         for row in rows:
             spec = json.loads(row["spec_json"])
@@ -384,12 +393,19 @@ class Store(TenancyMixin, FindingsMixin, JobsMixin, MaintenanceMixin):
             findings=findings,
         )
 
-    def list_runs(self, item_id: str) -> list[RunSummary]:
+    def list_runs(
+        self, item_id: str, *, limit: int | None = None, offset: int = 0
+    ) -> list[RunSummary]:
+        sql = (
+            "SELECT * FROM runs WHERE tenant_id = ? AND item_id = ? "
+            "ORDER BY created_at ASC, rowid ASC"
+        )
+        params: list[Any] = [self.tenant_id, item_id]
+        if limit is not None or offset:
+            sql += " LIMIT ? OFFSET ?"
+            params.extend([-1 if limit is None else max(0, int(limit)), max(0, int(offset))])
         with self._conn() as conn:
-            rows = conn.execute(
-                "SELECT * FROM runs WHERE tenant_id = ? AND item_id = ? ORDER BY created_at ASC, rowid ASC",
-                (self.tenant_id, item_id),
-            ).fetchall()
+            rows = conn.execute(sql, params).fetchall()
             label_rows = conn.execute(
                 "SELECT run_id, label, COUNT(*) AS n FROM findings WHERE tenant_id = ? AND item_id = ? "
                 "AND label IS NOT NULL GROUP BY run_id, label",

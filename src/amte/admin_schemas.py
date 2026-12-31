@@ -99,6 +99,8 @@ class AuditEntry(BaseModel):
     resource_type: str | None = None
     resource_id: str | None = None
     detail: dict[str, Any] = Field(default_factory=dict)
+    seq: int | None = None
+    chain_hash: str | None = None
 
 
 class MeResponse(BaseModel):

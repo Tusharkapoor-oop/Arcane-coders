@@ -287,9 +287,9 @@ def test_admin_prune_endpoint_dry_run_then_delete(tmp_path):
                 "baseline_json, summary_json, tenant_id) VALUES ('run_old', 'ghost', 1, ?, '{}', '{}', '{}', '{}', 'default')",
                 (OLD,),
             )
-        store.record_audit(tenant_id="default", actor="tester", actor_role="admin", action="old")
-        with store._conn() as conn:
-            conn.execute("UPDATE audit_log SET at = ? WHERE action = 'old'", (OLD,))
+        store.record_audit(
+            tenant_id="default", actor="tester", actor_role="admin", action="old", at=OLD
+        )
         store.save_job(
             JobInfo(job_id="job_old_done", status="succeeded", tenant_id="default", item_id="x",
                     grader_profile="robust", created_at=OLD, finished_at=OLD)

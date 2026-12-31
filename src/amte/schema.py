@@ -193,6 +193,47 @@ _MIGRATIONS: list[tuple[int, list[str]]] = [
             "CREATE INDEX IF NOT EXISTS idx_rate_limits_bucket_at ON rate_limits(bucket, at)",
         ],
     ),
+    (
+        6,
+        [
+            # Revocable browser sessions: only the SHA-256 of the cookie is stored.
+            "CREATE TABLE IF NOT EXISTS sessions ("
+            " sid_hash TEXT PRIMARY KEY,"
+            " tenant_id TEXT NOT NULL,"
+            " subject TEXT NOT NULL,"
+            " role TEXT NOT NULL,"
+            " issued_at INTEGER NOT NULL,"
+            " expires_at INTEGER NOT NULL,"
+            " revoked_at TEXT"
+            ")",
+            "CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions(expires_at)",
+            # Append-only tamper-evident audit log: each row carries a sequence
+            # number and an HMAC chain hash over the previous hash.
+            "ALTER TABLE audit_log ADD COLUMN seq INTEGER",
+            "ALTER TABLE audit_log ADD COLUMN chain_hash TEXT",
+            "ALTER TABLE audit_log ADD COLUMN prev_hash TEXT",
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_audit_tenant_seq ON audit_log(tenant_id, seq)",
+            # Single-use OIDC login state (jti consumed on callback).
+            "CREATE TABLE IF NOT EXISTS oidc_states ("
+            " jti TEXT PRIMARY KEY,"
+            " expires_at INTEGER NOT NULL"
+            ")",
+            # Retention guard: audit_log is append-only; DELETE is refused unless
+            # prune() raises this single-row guard inside the same transaction.
+            "CREATE TABLE IF NOT EXISTS audit_prune_guard ("
+            " id INTEGER PRIMARY KEY CHECK (id = 1),"
+            " guard INTEGER NOT NULL"
+            ")",
+            "INSERT OR IGNORE INTO audit_prune_guard (id, guard) VALUES (1, 0)",
+            "CREATE TRIGGER IF NOT EXISTS audit_log_no_update BEFORE UPDATE ON audit_log "
+            "BEGIN SELECT RAISE(ABORT, 'audit_log is append-only'); END",
+            "CREATE TRIGGER IF NOT EXISTS audit_log_no_delete BEFORE DELETE ON audit_log "
+            "WHEN COALESCE((SELECT guard FROM audit_prune_guard WHERE id = 1), 0) != 1 "
+            "BEGIN SELECT RAISE(ABORT, 'audit_log is append-only'); END",
+            # HMAC key for the audit chain (generated once; AMTE_AUDIT_KEY overrides).
+            "CREATE TABLE IF NOT EXISTS audit_key (id INTEGER PRIMARY KEY CHECK (id = 1), key_hex TEXT NOT NULL)",
+        ],
+    ),
 ]
 
 LATEST_SCHEMA_VERSION = _MIGRATIONS[-1][0]

@@ -157,13 +157,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         raise ValueError("AMTE_SANDBOX_MODE must be 'local' or 'docker'")
     if (settings.rate_limit_backend or "memory").strip().lower() not in {"memory", "db"}:
         raise ValueError("AMTE_RATE_LIMIT_BACKEND must be 'memory' or 'db'")
-    store = Store(settings.db_path)
+    store = Store(settings.db_path, audit_key=settings.audit_key)
     jobs = JobManager(
         max_workers=settings.max_concurrent_runs,
         max_pending=settings.max_pending_jobs,
         store=store,
     )
-    sessions = SessionManager.from_settings(settings)
+    sessions = SessionManager.from_settings(settings, store=store)
     identity = IdentityResolver(settings, store, sessions=sessions)
     limiter = _build_rate_limiter(settings)
     metrics = Metrics()

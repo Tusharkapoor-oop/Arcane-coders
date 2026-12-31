@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 from fastapi import Depends, FastAPI, HTTPException, Query
 
@@ -51,6 +52,12 @@ def register_admin_routes(app: FastAPI, *, store: Store, settings: Settings) -> 
         who: Principal = Depends(require_admin),
     ) -> list[AuditEntry]:
         return scoped_store(store, who).list_audit(limit=limit, before_id=before_id, action=action)
+
+    @app.get("/api/admin/audit/verify")
+    def admin_audit_verify(who: Principal = Depends(require_admin)) -> dict[str, Any]:
+        # Tenant admins verify their own chain; platform admins verify every tenant.
+        target = None if who.role.value == "platform_admin" else who.tenant_id
+        return store.verify_audit_chain(target)
 
     # --------------------------------------------------------------- API keys
     @app.get("/api/admin/api-keys", response_model=list[ApiKeyInfo])

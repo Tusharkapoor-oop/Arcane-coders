@@ -231,6 +231,9 @@ def register_auth_routes(
         if isinstance(decision, Denial):
             return _error(decision.status, decision.detail)
         principal: Principal = decision
+        # Single-use login state: a replayed callback cannot mint another session.
+        if not sessions.consume_state(saved):
+            return _error(400, "invalid or expired login state")
         session_token = sessions.create_session(
             subject=principal.subject,
             tenant_id=principal.tenant_id,
@@ -267,6 +270,13 @@ def register_auth_routes(
     def auth_logout(request: Request) -> Any:
         if not origin_allowed(request):
             return _error(403, "cross-site request blocked")
+        if sessions is not None:
+            token = request.cookies.get(SESSION_COOKIE) or ""
+            if token:
+                try:
+                    sessions.revoke_session_token(token)
+                except Exception:  # noqa: BLE001 - logout must still clear the cookie
+                    logger.exception("could not revoke browser session")
         response = JSONResponse(content={"logged_out": True})
         response.delete_cookie(SESSION_COOKIE, path="/")
         response.delete_cookie(STATE_COOKIE, path=_AUTH_BASE)

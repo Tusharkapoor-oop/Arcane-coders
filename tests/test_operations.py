@@ -65,10 +65,9 @@ def _insert_run(store: Store, run_id: str, created_at: str, tenant_id: str = "de
 
 
 def _insert_audit(store: Store, tenant_id: str, at: str) -> int:
-    entry_id = store.record_audit(tenant_id=tenant_id, actor="tester", actor_role="admin", action="test")
-    with store._conn() as conn:
-        conn.execute("UPDATE audit_log SET at = ? WHERE id = ?", (at, entry_id))
-    return entry_id
+    return store.record_audit(
+        tenant_id=tenant_id, actor="tester", actor_role="admin", action="test", at=at
+    )
 
 
 # --------------------------------------------------------------------- config

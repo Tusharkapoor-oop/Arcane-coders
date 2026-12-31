@@ -46,6 +46,8 @@ class MaintenanceMixin:
 
         def _conn(self) -> AbstractContextManager[sqlite3.Connection]: ...
 
+        def purge_expired_sessions(self, now_epoch: float | None = None) -> int: ...
+
     def prune(
         self,
         *,
@@ -60,16 +62,26 @@ class MaintenanceMixin:
         cutoffs = {"runs": runs_before, "audit": audit_before, "jobs": jobs_before}
         counts = {"runs": 0, "audit": 0, "jobs": 0}
         with self._conn() as conn:
-            for name, cutoff in cutoffs.items():
-                if not cutoff:
-                    continue
-                count_sql, delete_sql = _PRUNE_SQL[name]
-                if dry_run:
-                    row = conn.execute(count_sql, (cutoff, scope)).fetchone()
-                    counts[name] = int(row["n"])
-                else:
-                    cursor = conn.execute(delete_sql, (cutoff, scope))
-                    counts[name] = int(cursor.rowcount or 0)
+            # Audit rows are append-only: raise the retention guard only for the
+            # duration of this transaction, then lower it again before commit.
+            if not dry_run and audit_before:
+                conn.execute("UPDATE audit_prune_guard SET guard = 1 WHERE id = 1")
+            try:
+                for name, cutoff in cutoffs.items():
+                    if not cutoff:
+                        continue
+                    count_sql, delete_sql = _PRUNE_SQL[name]
+                    if dry_run:
+                        row = conn.execute(count_sql, (cutoff, scope)).fetchone()
+                        counts[name] = int(row["n"])
+                    else:
+                        cursor = conn.execute(delete_sql, (cutoff, scope))
+                        counts[name] = int(cursor.rowcount or 0)
+            finally:
+                if not dry_run and audit_before:
+                    conn.execute("UPDATE audit_prune_guard SET guard = 0 WHERE id = 1")
+        if not dry_run:
+            self.purge_expired_sessions()
         return counts
 
     # ---------------------------------------------------------------- health

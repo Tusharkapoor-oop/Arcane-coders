@@ -64,7 +64,7 @@ amte metrics [--json]           Faculty-review precision metrics across stored r
 amte demo                       Seed (if needed) and run the demo scenario
 amte backup <destination>       Write a consistent online backup of the SQLite database
 amte restore <backup> <dest> [--force]   Verify a backup, then restore it to <dest>
-amte check                      Database integrity, foreign keys and schema version
+amte check                      Database integrity, foreign keys, schema version and audit chain
 amte prune [--runs-days N] [--audit-days N] [--jobs-days N] [--tenant ID] [--dry-run]
                                 Delete old terminal runs, audit rows and finished jobs
 amte tenant-create <id> --name <name> [--max-items 1000]
@@ -228,7 +228,7 @@ enabled with `AMTE_EXPOSE_DOCS=1` (`/api/docs`, `/api/openapi.json`).
 | GET | `/api/items/{id}/diff?from_version=&to_version=` | Structured field-level diff between two versions (defaults to last two) |
 | GET | `/api/items/{id}/export` | Export one assessment `{amte_export, item_id, version, spec}` |
 | POST | `/api/items/{id}/runs` | Run mutations (`RunConfig`); `?background=true` → 202 `JobInfo` |
-| GET | `/api/items/{id}/runs` | Run history (oldest first) |
+| GET | `/api/items/{id}/runs?limit=&offset=` | Run history (oldest first, paginated) |
 | GET | `/api/jobs` | List background jobs (newest first) |
 | GET | `/api/jobs/{job_id}` | Background job status (`queued`/`running`/`succeeded`/`failed`/`cancelled`) |
 | DELETE | `/api/jobs/{job_id}` | Cancel a queued/running job (cooperative; audited) |
@@ -240,14 +240,15 @@ enabled with `AMTE_EXPOSE_DOCS=1` (`/api/docs`, `/api/openapi.json`).
 | GET | `/api/metrics` | Label precision overall and by family / grader profile |
 | POST | `/api/audit` | Suite audit `{item_ids?, config?}`: runs and persists each assessment, returns worst-first ranking |
 | GET | `/api/admin/audit?limit=&before_id=&action=` | Tenant audit log, newest first (admin) |
+| GET | `/api/admin/audit/verify` | Verify the audit hash chain (`seq`/`chain_hash`); platform admins check every tenant |
 | GET/POST | `/api/admin/api-keys` | List / create tenant API keys (`{name, role}`; plaintext `key` returned once) (admin) |
 | DELETE | `/api/admin/api-keys/{key_id}` | Revoke a tenant API key (admin) |
 | GET/POST | `/api/admin/tenants` | List / create tenants with quotas (platform_admin) |
 | GET/PATCH | `/api/admin/tenants/{tenant_id}` | Tenant details / edit name and quotas (platform_admin) |
 | POST | `/api/admin/maintenance/prune` | Retention prune for runs/audit/finished jobs; dry-run by default (platform_admin) |
 | GET | `/auth/login` | Start browser OIDC login (authorization code + PKCE S256) |
-| GET | `/auth/callback` | Complete login; sets the HttpOnly signed `amte_session` cookie |
-| POST | `/auth/logout` | Clear the session cookie (origin-checked) |
+| GET | `/auth/callback` | Complete login (single-use state); sets the HttpOnly signed `amte_session` cookie |
+| POST | `/auth/logout` | Revoke the server-side session and clear the cookie (origin-checked) |
 
 All `/api/*` routes are also served under the versioned alias `/api/v1/*`
 (responses carry `X-API-Version: v1`). Every response includes `X-Request-ID`
@@ -273,7 +274,7 @@ be used to hammer the token endpoint).
 ### Tenancy, roles and identity
 
 Every item, version, run, case, finding, job, API key, audit entry and label is
-scoped to a tenant (`tenant_id`; schema v5). The built-in `default` tenant owns
+scoped to a tenant (`tenant_id`; schema v6). The built-in `default` tenant owns
 all data created before tenancy and all local/legacy usage.
 
 - **Roles:** `viewer` (read), `author` (create/update/run/label/seed/import/audit),
@@ -295,15 +296,17 @@ all data created before tenancy and all local/legacy usage.
   refreshed once on an unknown `kid`.
 - **Browser login (OIDC PKCE):** set `AMTE_OIDC_CLIENT_ID`, `AMTE_OIDC_REDIRECT_URI`
   and `AMTE_SESSION_SECRET` (32+ chars; required in production). `/auth/login`
-  redirects with a PKCE S256 challenge and a signed state cookie (state + nonce,
-  10 min TTL); `/auth/callback` exchanges the code, verifies the ID token
-  (issuer/audience/signature/nonce), recomputes role and tenant from claims and
+  redirects with a PKCE S256 challenge and a signed state cookie (state + nonce +
+  one-time `jti`, 10 min TTL); `/auth/callback` exchanges the code, verifies the
+  ID token (issuer/audience/signature/nonce), consumes the state `jti` (a
+  replayed callback is rejected), recomputes role and tenant from claims and
   sets an HttpOnly, SameSite=Lax `amte_session` cookie (HMAC-SHA256 signed,
-  `AMTE_SESSION_TTL_SECONDS`, `Secure` in production). Explicit authorization
-  or token endpoint overrides must stay on the issuer host (loopback pairs
-  allowed). The session cookie
-  authenticates `/api/*` as `method: "session"`; role/tenant are re-checked on
-  every request (deleted tenant → `401`).
+  `AMTE_SESSION_TTL_SECONDS`, `Secure` in production). Each session also gets a
+  random id stored hashed in `sessions`, so `POST /auth/logout` revokes it
+  server-side and the old cookie stays dead. Explicit authorization or token
+  endpoint overrides must stay on the issuer host (loopback pairs allowed). The
+  session cookie authenticates `/api/*` as `method: "session"`; role/tenant are
+  re-checked on every request (deleted tenant → `401`).
 - **Legacy env keys:** `AMTE_API_KEY` maps to the `default` tenant `admin` and
   `AMTE_READ_API_KEY` to `default` `viewer`; using the read key for a write
   still returns `401` (legacy contract) rather than `403`.
@@ -317,7 +320,11 @@ all data created before tenancy and all local/legacy usage.
   `run.create/delete/export`, `finding.label`, `audit.run`, `api_key.create/revoke`,
   `tenant.create/update`, `job.cancel`, `auth.login` and `maintenance.prune` are
   recorded in `audit_log` with actor, role and tenant and exposed read-only via
-  `GET /api/admin/audit` (admin, tenant-scoped).
+  `GET /api/admin/audit` (admin, tenant-scoped). `audit_log` is append-only
+  (triggers abort UPDATE/DELETE; retention prune raises a single-row guard for
+  its transaction only) and hash-chained per tenant (`seq`, `prev_hash`,
+  `chain_hash`; HMAC-SHA256 keyed by `AMTE_AUDIT_KEY` or a DB-stored key).
+  `GET /api/admin/audit/verify` and `amte check` verify the chain.
 
 ## Project layout
 
@@ -327,15 +334,17 @@ src/amte/
   schemas.py          pydantic contracts (AssessmentSpec, RunConfig, Finding, ...)
   transfer_schemas.py import/export contracts
   admin_schemas.py    tenant, API-key, audit and /api/me contracts
-  schema.py           SQLite schema migrations (v1-v5) and tenancy constants
+  schema.py           SQLite schema migrations (v1-v6) and tenancy constants
   dbutil.py           shared JSON/UTC helpers
+  audit_chain.py      keyed hash chain + verification for the audit log
   store.py            tenant-scoped SQLite persistence + online backup
-  store_tenancy.py    tenants, hashed API keys, audit log, quota counts
+  store_tenancy.py    tenants, hashed API keys, chained audit log, quota counts
   store_findings.py   finding lookups and reviewer labelling
   store_jobs.py       durable background-job journal
+  store_sessions.py   revocable browser sessions + single-use OIDC state
   store_maintenance.py retention prune, integrity check, aggregate counts
   observability.py    Prometheus metrics, request ids, structured access logs
-  session.py          HMAC-signed session/state cookies + PKCE helper
+  session.py          HMAC-signed session/state cookies (store-backed revocation) + PKCE helper
   auth.py             Principal/roles, OIDC JWT + JWKS verifier
   seed.py             demo assessments and specs
   textutil.py         normalisation, numeric canonicalisation, signals, concept matching, truncation

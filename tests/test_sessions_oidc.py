@@ -215,6 +215,19 @@ def test_pkce_login_issues_session_cookie_and_authenticates_api(tmp_path, monkey
         assert SESSION_COOKIE in cleared and "max-age=0" in cleared
         client.cookies.clear()
         assert client.get("/api/me").status_code == 401
+        # Logout revoked the session server-side: the old cookie stays dead.
+        client.cookies.set(SESSION_COOKIE, good)
+        assert client.get("/api/me").status_code == 401
+
+        # Replaying the consumed login state cannot mint another session.
+        client.cookies.clear()
+        client.cookies.set(STATE_COOKIE, state_cookie)
+        replay = client.get(
+            "/auth/callback",
+            params={"state": saved["state"], "code": "code-1"},
+            follow_redirects=False,
+        )
+        assert replay.status_code == 400
 
 
 def test_login_callback_rejects_bad_state_nonce_and_provider_errors(tmp_path, monkeypatch):

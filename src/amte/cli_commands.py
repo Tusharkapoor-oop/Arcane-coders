@@ -46,7 +46,7 @@ def _config_error_message(exc: ValueError) -> str:
 
 def _store() -> tuple[Store, Settings]:
     settings = Settings.from_env()
-    return Store(settings.db_path), settings
+    return Store(settings.db_path, audit_key=settings.audit_key), settings
 
 
 def cmd_seed(args: argparse.Namespace) -> int:
@@ -263,8 +263,10 @@ def cmd_prune(args: argparse.Namespace) -> int:
 def cmd_check(args: argparse.Namespace) -> int:
     store, _ = _store()
     result = store.integrity_check()
+    chain = store.verify_audit_chain()
+    result["audit_chain"] = chain["ok"]
     print(json.dumps(result, indent=2, sort_keys=True))
-    if not result["ok"]:
+    if not result["ok"] or not chain["ok"]:
         print("database check failed", file=sys.stderr)
         return 1
     return 0

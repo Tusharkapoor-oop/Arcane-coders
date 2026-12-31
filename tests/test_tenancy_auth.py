@@ -423,7 +423,7 @@ def test_migration_from_v3_backfills_default_tenant(tmp_path):
     conn.close()
 
     store = Store(db)
-    assert store.schema_version() == LATEST_SCHEMA_VERSION == 5
+    assert store.schema_version() == LATEST_SCHEMA_VERSION
     item = store.get_item("legacy")
     assert item is not None and item.spec.title == "Legacy item"
     assert store.list_runs("legacy")[0].run_id == "run_old"

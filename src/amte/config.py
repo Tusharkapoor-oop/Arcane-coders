@@ -110,6 +110,9 @@ class Settings:
     session_secret: str | None = None
     session_ttl_seconds: int = 28800
     session_cookie_secure: bool = False
+    # Optional external HMAC key for the tamper-evident audit chain; when unset
+    # a random key is generated once and stored in the database (audit_key table).
+    audit_key: str | None = None
     # Observability and operations.
     metrics_enabled: bool = True
     log_json: bool = False
@@ -198,6 +201,7 @@ class Settings:
             session_secret=(os.environ.get("AMTE_SESSION_SECRET") or "").strip() or None,
             session_ttl_seconds=_int_env("AMTE_SESSION_TTL_SECONDS", 28800, minimum=60),
             session_cookie_secure=_bool_env("AMTE_SESSION_COOKIE_SECURE", False),
+            audit_key=(os.environ.get("AMTE_AUDIT_KEY") or "").strip() or None,
             metrics_enabled=_bool_env("AMTE_METRICS_ENABLED", True),
             log_json=_bool_env("AMTE_LOG_JSON", False),
             rate_limit_backend=(os.environ.get("AMTE_RATE_LIMIT_BACKEND") or "memory").strip().lower() or "memory",

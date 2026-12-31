@@ -110,10 +110,7 @@ def register_routes(
         offset: int = Query(default=0, ge=0),
         who: Principal = Depends(require_viewer),
     ) -> list[ItemSummary]:
-        items = scoped_store(store, who).list_items()
-        if limit is None and offset == 0:
-            return items
-        return items[offset:] if limit is None else items[offset : offset + limit]
+        return scoped_store(store, who).list_items(limit=limit, offset=offset)
 
     @app.post("/api/items", response_model=ItemRecord, status_code=201)
     def create_item(req: ItemCreateRequest, who: Principal = Depends(require_author)) -> ItemRecord:
@@ -328,10 +325,7 @@ def register_routes(
         scoped = scoped_store(store, who)
         if not scoped.item_exists(item_id):
             raise HTTPException(status_code=404, detail="assessment not found")
-        runs = scoped.list_runs(item_id)
-        if limit is None and offset == 0:
-            return runs
-        return runs[offset:] if limit is None else runs[offset : offset + limit]
+        return scoped.list_runs(item_id, limit=limit, offset=offset)
 
     @app.get("/api/runs/{run_id}", response_model=RunReport)
     def get_run(run_id: str, who: Principal = Depends(require_viewer)) -> RunReport:

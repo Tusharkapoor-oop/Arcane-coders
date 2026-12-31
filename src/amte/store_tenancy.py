@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from amte.admin_schemas import ApiKeyInfo, AuditEntry, TenantInfo
+from amte.audit_chain import GENESIS, compute_chain_hash, verify_chain
 from amte.dbutil import dumps, utc_now
 from amte.schema import (
     DEFAULT_MAX_ITEMS,
@@ -54,6 +55,7 @@ class TenancyMixin:
     """Tenant CRUD, tenant-scoped API keys and the append-only audit log."""
 
     tenant_id: str
+    audit_env_key: bytes | None
 
     if TYPE_CHECKING:
 
@@ -235,6 +237,19 @@ class TenancyMixin:
         )
 
     # -------------------------------------------------------------- audit log
+    def _audit_key(self, conn: sqlite3.Connection) -> bytes:
+        if self.audit_env_key:
+            return self.audit_env_key
+        row = conn.execute("SELECT key_hex FROM audit_key WHERE id = 1").fetchone()
+        if row is not None:
+            return bytes.fromhex(str(row["key_hex"]))
+        conn.execute(
+            "INSERT OR IGNORE INTO audit_key (id, key_hex) VALUES (1, ?)",
+            (secrets.token_hex(32),),
+        )
+        row = conn.execute("SELECT key_hex FROM audit_key WHERE id = 1").fetchone()
+        return bytes.fromhex(str(row["key_hex"]))
+
     def record_audit(
         self,
         *,
@@ -245,16 +260,82 @@ class TenancyMixin:
         resource_id: str | None = None,
         detail: dict[str, Any] | None = None,
         tenant_id: str | None = None,
+        at: str | None = None,
     ) -> int:
         scope = self.tenant_id if tenant_id is None else tenant_id
+        now = at or utc_now()
+        actor_text = actor[:200]
+        role_text = actor_role[:40]
+        action_text = action[:80]
+        detail_json = dumps(detail or {})
         with self._conn() as conn:
+            # Serialise per-tenant sequence allocation and link to the chain head.
+            conn.execute("BEGIN IMMEDIATE")
+            prev = conn.execute(
+                "SELECT seq, chain_hash FROM audit_log "
+                "WHERE tenant_id = ? AND seq IS NOT NULL ORDER BY seq DESC LIMIT 1",
+                (scope,),
+            ).fetchone()
+            seq = (int(prev["seq"]) if prev is not None else 0) + 1
+            prev_hash = (
+                str(prev["chain_hash"])
+                if prev is not None and prev["chain_hash"]
+                else GENESIS
+            )
+            chain = compute_chain_hash(
+                self._audit_key(conn),
+                prev_hash=prev_hash,
+                seq=seq,
+                tenant_id=scope,
+                at=now,
+                actor=actor_text,
+                actor_role=role_text,
+                action=action_text,
+                resource_type=resource_type,
+                resource_id=resource_id,
+                detail_json=detail_json,
+            )
             cursor = conn.execute(
-                "INSERT INTO audit_log (tenant_id, at, actor, actor_role, action, resource_type, resource_id, detail_json) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                (scope, utc_now(), actor[:200], actor_role[:40], action[:80], resource_type, resource_id,
-                 dumps(detail or {})),
+                "INSERT INTO audit_log (tenant_id, at, actor, actor_role, action, resource_type, "
+                "resource_id, detail_json, seq, chain_hash, prev_hash) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (scope, now, actor_text, role_text, action_text, resource_type, resource_id,
+                 detail_json, seq, chain, prev_hash),
             )
             return int(cursor.lastrowid or 0)
+
+    def verify_audit_chain(self, tenant_id: str | None = None) -> dict[str, Any]:
+        """Verify the tamper-evident audit chain for one tenant or all tenants."""
+        with self._conn() as conn:
+            if tenant_id is None:
+                scope_rows = conn.execute(
+                    "SELECT DISTINCT tenant_id FROM audit_log ORDER BY tenant_id"
+                ).fetchall()
+                scopes = [str(row["tenant_id"]) for row in scope_rows]
+            else:
+                scopes = [tenant_id]
+            key = self._audit_key(conn)
+            results: dict[str, Any] = {}
+            all_ok = True
+            for scope in scopes:
+                legacy = int(
+                    conn.execute(
+                        "SELECT COUNT(*) AS n FROM audit_log WHERE tenant_id = ? AND seq IS NULL",
+                        (scope,),
+                    ).fetchone()["n"]
+                )
+                chain_rows = conn.execute(
+                    "SELECT seq, tenant_id, at, actor, actor_role, action, resource_type, "
+                    "resource_id, detail_json, prev_hash, chain_hash FROM audit_log "
+                    "WHERE tenant_id = ? AND seq IS NOT NULL ORDER BY seq ASC",
+                    (scope,),
+                ).fetchall()
+                result = verify_chain(key, [dict(row) for row in chain_rows])
+                result["legacy_rows"] = legacy
+                result["tenant_id"] = scope
+                results[scope] = result
+                all_ok = all_ok and bool(result["ok"])
+        return {"ok": all_ok, "tenants": results}
 
     def list_audit(
         self,
@@ -295,6 +376,8 @@ class TenancyMixin:
                     resource_type=row["resource_type"],
                     resource_id=row["resource_id"],
                     detail=detail if isinstance(detail, dict) else {},
+                    seq=int(row["seq"]) if row["seq"] is not None else None,
+                    chain_hash=row["chain_hash"],
                 )
             )
         return out
