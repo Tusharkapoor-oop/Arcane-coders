@@ -371,6 +371,36 @@ def cmd_tenant_list(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_tenant_delete(args: argparse.Namespace) -> int:
+    store, _ = _store()
+    if not getattr(args, "yes", False):
+        print(
+            "refusing to delete a tenant (and all of its data) without --yes",
+            file=sys.stderr,
+        )
+        return 2
+    try:
+        counts = store.delete_tenant(args.tenant_id)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    if counts is None:
+        print("tenant not found", file=sys.stderr)
+        return 1
+    store.record_audit(
+        tenant_id="default",
+        actor="cli",
+        actor_role="platform_admin",
+        action="tenant.delete",
+        resource_type="tenant",
+        resource_id=args.tenant_id,
+        detail={"counts": counts},
+    )
+    summary = " ".join(f"{name}={count}" for name, count in counts.items())
+    print(f"deleted tenant {args.tenant_id}: {summary}")
+    return 0
+
+
 def cmd_key_create(args: argparse.Namespace) -> int:
     store, _ = _store()
     try:

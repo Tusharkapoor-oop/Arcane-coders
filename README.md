@@ -63,15 +63,13 @@ amte restore <backup> <dest> [--force]   Verify a backup, then restore it to <de
 amte check                      Database integrity, foreign keys, schema version and audit chain
 amte prune [--runs-days N] [--audit-days N] [--jobs-days N] [--tenant ID] [--dry-run]
                                 Delete old terminal runs, audit rows and finished jobs
-amte tenant-create <id> --name <name> [--max-items 1000]
-                [--max-runs-per-day 500] [--max-pending-jobs 8]
-amte tenant-list                List tenants and their quotas
+amte tenant-create <id> --name <name> [--max-items 1000] [--max-runs-per-day 500]
+                [--max-pending-jobs 8]          List tenants with tenant-list
+amte tenant-delete <id> --yes   Delete a tenant and all of its data (irreversible)
 amte key-create <tenant> --name <label> [--role viewer|author|admin] [--expires-in-days N]
-                                Create a tenant API key (plaintext printed once)
-amte key-list <tenant>          List a tenant's API keys (prefix/role/expiry, no secrets)
+amte key-list <tenant>          List keys (prefix/role/expiry, no secrets); plaintext printed once
 amte key-revoke <tenant> <key_id>   Revoke a key immediately
-amte key-rotate <tenant> <key_id> [--expires-in-days N]
-                                Replace a key with a fresh secret (old key revoked)
+amte key-rotate <tenant> <key_id> [--expires-in-days N]   Fresh secret; old key revoked
 amte serve [--host 127.0.0.1] [--port 8000] [--insecure-open]
 ```
 
@@ -226,6 +224,7 @@ enabled with `AMTE_EXPOSE_DOCS=1` (`/api/docs`, `/api/openapi.json`).
 | POST | `/api/admin/api-keys/{key_id}/rotate` | Replace an active key with a fresh secret, revoking the old one (`expires_in_days?` overrides; default inherits) (admin) |
 | GET/POST | `/api/admin/tenants` | List / create tenants with quotas (platform_admin) |
 | GET/PATCH | `/api/admin/tenants/{tenant_id}` | Tenant details / edit name and quotas (platform_admin) |
+| DELETE | `/api/admin/tenants/{tenant_id}` | Offboard a tenant: atomically delete all its items, runs, keys, sessions and audit rows (409 while jobs are active) (platform_admin) |
 | POST | `/api/admin/maintenance/prune` | Retention prune for runs/audit/finished jobs; dry-run by default (platform_admin) |
 | GET | `/auth/login` | Start browser OIDC login (authorization code + PKCE S256) |
 | GET | `/auth/callback` | Complete login (single-use state); sets the HttpOnly signed `amte_session` cookie |
@@ -315,7 +314,7 @@ all data created before tenancy and all local/legacy usage.
   one returns `429` with a clear `detail` (`Retry-After` for run/job limits).
 - **Audit log:** `item.create/update/delete/export`, `items.import/export/seed`,
   `run.create/delete/export`, `finding.label`, `audit.run`, `api_key.create/revoke/rotate`,
-  `tenant.create/update`, `job.cancel`, `auth.login` and `maintenance.prune` are
+  `tenant.create/update/delete`, `job.cancel`, `auth.login` and `maintenance.prune` are
   recorded in `audit_log` with actor, role and tenant and exposed read-only via
   `GET /api/admin/audit` (admin, tenant-scoped). `audit_log` is append-only
   (triggers abort UPDATE/DELETE; retention prune raises a single-row guard for
@@ -345,16 +344,13 @@ src/amte/
   seed.py, textutil.py, cli.py  demo data; normalisation/matching/truncation; argparse CLI
   grading/                      protocol+result; deterministic (robust, legacy_biased);
                                 injection detection; sandbox (python -I, Windows Job Object,
-                                docker) + AST guard; LLM adapter (HTTPS, retries, redaction);
-                                profile -> grader factory
+                                docker) + AST guard; LLM adapter (HTTPS, retries, redaction)
   mutagen/                      MutationCase protocol; text_ops, code_ops, planner
-  engine/                       runner (baseline/cases/budget/persistence), analyzer,
-                                question_oracles, versioning, jobs (bounded pool, cancel,
-                                recovery), regression, metrics, audit
+  engine/                       runner (baseline/cases/budget/persistence), analyzer, oracles,
+                                versioning, jobs (pool/cancel/recovery), regression, metrics, audit
   api/                          app factory + middleware (body cap, origin, rate, auth,
                                 idempotency, errors) + production guard; identity, deps,
-                                routes, ops_routes, auth_routes, admin_routes, ratelimit,
-                                security headers/CSV safety
+                                routes, ops/auth/admin routes, ratelimit, headers/CSV safety
   frontend/                     index.html, styles*.css, app/views/report/item_form/logic/ui, js/
 tests/                          pytest suite (unit, API, CLI, regression, security) +
                                 tests/frontend/*.test.mjs
@@ -427,8 +423,13 @@ tests/                          pytest suite (unit, API, CLI, regression, securi
   constant time or via signature, never echoed, and API keys are stored only as
   SHA-256 hashes. Tenant isolation is enforced in every store query via a
   tenant-bound `Store`; cross-tenant reads, writes, deletes, jobs, exports,
-  labels and key revocations return `404`/empty. `AMTE_ENV=production` refuses
-  to start without authentication, and `amte serve` refuses an open bind.
+  labels and key revocations return `404`/empty. A platform admin can offboard a
+  tenant (`DELETE /api/admin/tenants/{id}` or `amte tenant-delete`): every
+  tenant-owned row is deleted atomically, active jobs block it (409), the
+  `default` tenant and the caller's own tenant are refused, and the
+  `tenant.delete` audit entry is written to the caller's chain.
+  `AMTE_ENV=production` refuses to start without authentication, and `amte serve`
+  refuses an open bind.
 - **Remaining limits (honest scope):** SQLite is the single system of record
   (no Postgres backend). Background jobs run in-process: the journal and
   `cancel_requested` flag let any worker cancel or observe a job, but a job
@@ -478,20 +479,19 @@ sandbox guard/escape/resource limits, mocked LLM adapter), runner/oracles/run
 budget, regression, metrics, suite audit, version diff, import/export, store
 migrations (v3→v4, v5→v6, v6→v7, v7→v8 chains) and backup, tenancy and identity
 (RS256 OIDC/JWKS, roles/tenant/aud/exp/alg rejection, API-key lifecycle with
-expiry/rotation, cross-tenant isolation, quotas, production startup guard),
-operations (readiness, Prometheus metrics incl. latency histogram, `/api/v1`
-alias, request ids, pagination, shared SQLite limiter and fail-closed mode,
-prune dry-run/delete, integrity check, backup/restore,
-durable job journal/restart recovery/cross-worker cancel, `Idempotency-Key`
-replay/conflict/expiry, a static tenant-SQL guard, revocable sessions and
-single-use OIDC state, append-only audit hash chain + prune guard and the
-`/api/admin/audit/verify` endpoint, access-log redaction) and security
-behaviours (headers, API-key scopes, rate limiting, origin/CSRF checks,
-XSS/SQLi storage safety, path traversal, body limits, CSV injection, secret
-non-disclosure, docs gating, sandbox blocking, regex denial-of-service inputs,
-non-finite/surrogate payloads, version overflow, concurrent updates,
-exception-shape-safe error responses). Frontend pure logic and motion are
-tested with `node --test` (skipped when Node.js is unavailable).
+expiry/rotation, tenant offboarding cascade/refusals, cross-tenant isolation,
+quotas, production startup guard), operations (readiness, Prometheus metrics
+incl. latency histogram, `/api/v1` alias, request ids, pagination, shared
+SQLite limiter and fail-closed mode, prune dry-run/delete, integrity check,
+backup/restore, durable job journal/restart recovery/cross-worker cancel,
+`Idempotency-Key` replay/conflict/expiry, a static tenant-SQL guard, revocable
+sessions and single-use OIDC state, append-only audit hash chain + prune guard
+and `/api/admin/audit/verify`, access-log redaction) and security behaviours
+(headers, API-key scopes, rate limiting, origin/CSRF checks, XSS/SQLi storage
+safety, path traversal, body limits, CSV injection, secret non-disclosure, docs
+gating, sandbox blocking, ReDoS inputs, non-finite/surrogate payloads, version
+overflow, concurrent updates, exception-shape-safe errors). Frontend logic and
+motion are tested with `node --test` (skipped when Node.js is unavailable).
 
 CI (`.github/workflows/ci.yml`) runs ruff, mypy, bandit, `pip-audit`, pytest
 with an 80% branch-coverage gate and the frontend tests on Python 3.11/3.13

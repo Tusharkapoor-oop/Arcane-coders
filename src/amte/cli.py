@@ -22,6 +22,7 @@ from amte.cli_commands import (
     cmd_seed,
     cmd_serve,
     cmd_tenant_create,
+    cmd_tenant_delete,
     cmd_tenant_list,
 )
 from amte.cli_commands import serve_guard as serve_guard
@@ -96,6 +97,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_tl = sub.add_parser("tenant-list", help="list tenants")
     p_tl.set_defaults(func=cmd_tenant_list)
+
+    p_td = sub.add_parser("tenant-delete", help="delete a tenant and all of its data")
+    p_td.add_argument("tenant_id")
+    p_td.add_argument("--yes", action="store_true", help="confirm irreversible deletion of all tenant data")
+    p_td.set_defaults(func=cmd_tenant_delete)
 
     p_kc = sub.add_parser("key-create", help="create a tenant-scoped API key (printed once)")
     p_kc.add_argument("tenant_id")

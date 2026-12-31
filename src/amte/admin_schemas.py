@@ -39,6 +39,14 @@ class TenantUpdateRequest(BaseModel):
     max_pending_jobs: int | None = Field(default=None, ge=0, le=1000)
 
 
+class TenantDeleteResult(BaseModel):
+    """Result of tenant offboarding: per-table row counts removed."""
+
+    deleted: bool = True
+    id: str
+    counts: dict[str, int] = Field(default_factory=dict)
+
+
 class PruneRequest(BaseModel):
     """Delete terminal runs, audit rows and finished jobs older than N days."""
 

@@ -17,6 +17,7 @@ from amte.admin_schemas import (
     PruneRequest,
     PruneResult,
     TenantCreateRequest,
+    TenantDeleteResult,
     TenantInfo,
     TenantUpdateRequest,
 )
@@ -200,6 +201,34 @@ def register_admin_routes(app: FastAPI, *, store: Store, settings: Settings) -> 
             detail={"changes": changes, "updated_by_tenant": who.tenant_id},
         )
         return tenant
+
+    @app.delete("/api/admin/tenants/{tenant_id}", response_model=TenantDeleteResult)
+    def delete_tenant(
+        tenant_id: str, who: Principal = Depends(require_platform_admin)
+    ) -> TenantDeleteResult:
+        """Offboard a tenant: atomically delete its items, runs, keys, sessions and audit rows."""
+        if tenant_id == who.tenant_id:
+            raise HTTPException(
+                status_code=409, detail="cannot delete the tenant you are acting in"
+            )
+        try:
+            counts = store.delete_tenant(tenant_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        if counts is None:
+            raise HTTPException(status_code=404, detail="tenant not found")
+        # The deleted tenant's audit chain is gone; record the offboarding in
+        # the caller's tenant chain instead.
+        store.record_audit(
+            tenant_id=who.tenant_id,
+            actor=who.subject,
+            actor_role=who.role.value,
+            action="tenant.delete",
+            resource_type="tenant",
+            resource_id=tenant_id,
+            detail={"counts": counts},
+        )
+        return TenantDeleteResult(deleted=True, id=tenant_id, counts=counts)
 
     # ----------------------------------------------------------- maintenance
     @app.post("/api/admin/maintenance/prune", response_model=list[PruneResult])

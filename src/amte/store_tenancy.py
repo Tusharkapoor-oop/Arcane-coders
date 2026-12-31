@@ -17,7 +17,22 @@ from amte.schema import (
     DEFAULT_MAX_ITEMS,
     DEFAULT_MAX_PENDING_JOBS,
     DEFAULT_MAX_RUNS_PER_DAY,
+    DEFAULT_TENANT,
     TENANT_ID_RE,
+)
+
+# Tenant offboarding deletes every tenant-owned row in FK-safe order. Literal,
+# parameterised SQL keeps bandit/static analysis able to verify the statements.
+_TENANT_DELETE_SQL: tuple[tuple[str, str], ...] = (
+    ("findings", "DELETE FROM findings WHERE tenant_id = ?"),
+    ("cases", "DELETE FROM cases WHERE tenant_id = ?"),
+    ("runs", "DELETE FROM runs WHERE tenant_id = ?"),
+    ("item_versions", "DELETE FROM item_versions WHERE tenant_id = ?"),
+    ("items", "DELETE FROM items WHERE tenant_id = ?"),
+    ("jobs", "DELETE FROM jobs WHERE tenant_id = ?"),
+    ("api_keys", "DELETE FROM api_keys WHERE tenant_id = ?"),
+    ("sessions", "DELETE FROM sessions WHERE tenant_id = ?"),
+    ("idempotency_keys", "DELETE FROM idempotency_keys WHERE tenant_id = ?"),
 )
 
 
@@ -115,6 +130,49 @@ class TenancyMixin:
                 return None
             row = conn.execute("SELECT * FROM tenants WHERE id = ?", (tenant_id,)).fetchone()
         return self._tenant_from_row(row) if row else None
+
+    def delete_tenant(self, tenant_id: str) -> dict[str, int] | None:
+        """Offboard a tenant: delete every tenant-owned row in one transaction.
+
+        Returns per-table deletion counts, or None when the tenant does not
+        exist. The built-in ``default`` tenant and tenants with active
+        background jobs are refused with ``ValueError``.
+        """
+        if tenant_id == DEFAULT_TENANT:
+            raise ValueError("the default tenant cannot be deleted")
+        with self._conn() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            exists = conn.execute(
+                "SELECT 1 FROM tenants WHERE id = ?", (tenant_id,)
+            ).fetchone()
+            if exists is None:
+                return None
+            active = conn.execute(
+                "SELECT COUNT(*) AS n FROM jobs WHERE tenant_id = ? "
+                "AND status IN ('queued', 'running')",
+                (tenant_id,),
+            ).fetchone()
+            if int(active["n"]) > 0:
+                raise ValueError(
+                    "tenant has active background jobs; wait for them to finish or cancel them"
+                )
+            counts: dict[str, int] = {}
+            for name, delete_sql in _TENANT_DELETE_SQL:
+                cursor = conn.execute(delete_sql, (tenant_id,))
+                counts[name] = int(cursor.rowcount or 0)
+            # The audit table is append-only; raise the retention guard only for
+            # the duration of this transaction, then lower it again before commit.
+            conn.execute("UPDATE audit_prune_guard SET guard = 1 WHERE id = 1")
+            try:
+                cursor = conn.execute(
+                    "DELETE FROM audit_log WHERE tenant_id = ?", (tenant_id,)
+                )
+                counts["audit"] = int(cursor.rowcount or 0)
+            finally:
+                conn.execute("UPDATE audit_prune_guard SET guard = 0 WHERE id = 1")
+            conn.execute("DELETE FROM tenants WHERE id = ?", (tenant_id,))
+            counts["tenants"] = 1
+        return counts
 
     # -------------------------------------------------------------- audit log
     def _audit_key(self, conn: sqlite3.Connection) -> bytes:
