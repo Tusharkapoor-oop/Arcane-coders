@@ -34,6 +34,7 @@ class JobsMixin:
             created_at=row["created_at"],
             started_at=row["started_at"],
             finished_at=row["finished_at"],
+            cancel_requested=bool(row["cancel_requested"]),
         )
 
     def save_job(self, job: JobInfo) -> None:
@@ -41,7 +42,8 @@ class JobsMixin:
         with self._conn() as conn:
             conn.execute(
                 "INSERT INTO jobs (job_id, tenant_id, item_id, status, grader_profile, run_id, error, "
-                "created_at, started_at, finished_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                "created_at, started_at, finished_at, cancel_requested) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
                 "ON CONFLICT(job_id) DO UPDATE SET status = excluded.status, run_id = excluded.run_id, "
                 "error = excluded.error, started_at = excluded.started_at, finished_at = excluded.finished_at",
                 (
@@ -55,6 +57,7 @@ class JobsMixin:
                     job.created_at,
                     job.started_at,
                     job.finished_at,
+                    1 if job.cancel_requested else 0,
                 ),
             )
 
@@ -89,16 +92,67 @@ class JobsMixin:
                 ).fetchall()
         return [self._job_from_row(row) for row in rows]
 
-    def fail_stale_jobs(self, error: str = "interrupted by server restart") -> int:
-        """Mark jobs left queued/running by a previous process as failed (all tenants)."""
-        now = utc_now()
+    # ------------------------------------------------- cross-process control
+    def start_job(self, job_id: str) -> bool:
+        """Atomically claim a queued job; False when cancelled/finished meanwhile."""
         with self._conn() as conn:
             cursor = conn.execute(
+                "UPDATE jobs SET status = 'running', started_at = ? "
+                "WHERE job_id = ? AND status = 'queued' AND cancel_requested = 0",
+                (utc_now(), job_id),
+            )
+            return int(cursor.rowcount or 0) > 0
+
+    def job_cancel_requested(self, job_id: str) -> bool:
+        """True when another worker/process requested cancellation for this job."""
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT cancel_requested FROM jobs WHERE job_id = ?", (job_id,)
+            ).fetchone()
+        return bool(row is not None and int(row["cancel_requested"]) == 1)
+
+    def request_job_cancel(self, job_id: str, *, tenant_id: str | None = None) -> JobInfo | None:
+        """Persist a cancellation request. Queued jobs cancel now; running jobs are flagged."""
+        now = utc_now()
+        with self._conn() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if tenant_id is None:
+                row = conn.execute("SELECT * FROM jobs WHERE job_id = ?", (job_id,)).fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT * FROM jobs WHERE job_id = ? AND tenant_id = ?", (job_id, tenant_id)
+                ).fetchone()
+            if row is None:
+                return None
+            if row["status"] == "queued":
+                conn.execute(
+                    "UPDATE jobs SET status = 'cancelled', error = 'cancelled by request', "
+                    "finished_at = ?, cancel_requested = 1, cancel_requested_at = ? WHERE job_id = ?",
+                    (now, now, job_id),
+                )
+            elif row["status"] == "running" and int(row["cancel_requested"]) == 0:
+                conn.execute(
+                    "UPDATE jobs SET cancel_requested = 1, cancel_requested_at = ? WHERE job_id = ?",
+                    (now, job_id),
+                )
+            updated = conn.execute("SELECT * FROM jobs WHERE job_id = ?", (job_id,)).fetchone()
+            return self._job_from_row(updated) if updated is not None else None
+
+    def fail_stale_jobs(self, error: str = "interrupted by server restart") -> int:
+        """Resolve jobs left active by a previous process (all tenants)."""
+        now = utc_now()
+        with self._conn() as conn:
+            cancelled = conn.execute(
+                "UPDATE jobs SET status = 'cancelled', error = 'cancelled by request', finished_at = ? "
+                "WHERE status IN ('queued', 'running') AND cancel_requested = 1",
+                (now,),
+            ).rowcount
+            failed = conn.execute(
                 "UPDATE jobs SET status = 'failed', error = ?, finished_at = ? "
                 "WHERE status IN ('queued', 'running')",
                 (error[:200], now),
-            )
-            return int(cursor.rowcount or 0)
+            ).rowcount
+            return int(cancelled or 0) + int(failed or 0)
 
     def count_jobs_by_status(self) -> dict[str, int]:
         counts = {status: 0 for status in _JOB_STATUSES}

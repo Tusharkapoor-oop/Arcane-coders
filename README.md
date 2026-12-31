@@ -20,19 +20,16 @@ Built from the "Assessment Innovation — Research Concept & Solution Blueprint"
 3. **Baseline vs mutated scoring** — oracles decide `pass`, `defect`, or
    `inconclusive` with a severity (`critical`/`high`/`medium`/`low`).
 4. **Explain the defect** — each finding carries expected behaviour, observed
-   score, why it matters, a recommended action, and concrete evidence (score
-   bars, changed criteria, diff of the mutated text, injected instruction
-   snippet, edge inputs and reference runtime results).
+   score, why it matters, a recommended action, and evidence (score bars,
+   changed criteria, diff, injection snippet, edge inputs, reference results).
 5. **Faculty labels findings** — `valid_defect`, `acceptable_variation`, or
-   `false_alarm` (with an optional note), building a precision record for the
-   suite.
-6. **Versioned fixes + regression** — edit the item (each save creates a new
-   version), rerun, and compare runs by signature: `resolved`, `persisting`,
-   `new`, `removed`, `still_passing`.
-7. **Measure and prioritise** — every run reports a `robustness_score`
-   (passed / total, 0–100) and a per-family breakdown; faculty labels aggregate
-   into review-precision metrics; a suite audit runs one configuration across
-   assessments and ranks the weakest first.
+   `false_alarm` (optional note), building a suite precision record.
+6. **Versioned fixes + regression** — each edit creates a version; rerun and
+   compare by signature: `resolved`, `persisting`, `new`, `removed`,
+   `still_passing`.
+7. **Measure and prioritise** — runs report a `robustness_score` (0–100) and
+   per-family breakdown; labels aggregate into review precision; a suite audit
+   ranks assessments worst-first.
 
 ## Quickstart (Windows / PowerShell)
 
@@ -45,10 +42,9 @@ python -m amte demo          # CLI-only smoke run of all demo items
 python -m pytest             # full test suite
 ```
 
-`amte` is also installed as a console script. `pip install -e ".[dev]"` adds
-`pytest`, `pytest-cov`, `ruff`, `mypy` and `bandit`. The frontend unit tests
-(`tests/frontend/*.test.mjs`) run through `node --test` and are skipped
-automatically when Node.js is not installed.
+`amte` is also a console script; `pip install -e ".[dev]"` adds `pytest`,
+`pytest-cov`, `ruff`, `mypy` and `bandit`. Frontend tests
+(`tests/frontend/*.test.mjs`) run through `node --test` (skipped without Node).
 
 ## CLI
 
@@ -167,42 +163,34 @@ overriding existing environment variables.
 `python -m amte serve` serves a dependency-free SPA from `src/amte/frontend/`
 (packaged inside the wheel; override with `AMTE_FRONTEND_DIR` if needed):
 
-- **Sidebar** — assessment list with type, version and run count.
-- **Item detail** — question, reference answer, rubric criteria and signals.
-- **Run configuration** — family checkboxes, grader profile (LLM shown as
-  disabled when unconfigured), tolerance percentage, and an optional
-  **Run in background** checkbox that polls `/api/jobs/{id}` and loads the
-  result when the run finishes.
-- **API key button** — when the server has auth enabled, store an API key for
-  the current tab only (`sessionStorage`); it is sent as `X-API-Key`.
-- **Report** — baseline strip, summary counters (including robustness score and
-  a per-family breakdown), findings with severity, expected/observed/why/action,
-  evidence (score bars, changed criteria, mutation diff, mutated question,
-  injection snippet, edge-case table), JSON/CSV export, and faculty label
-  controls. Each row of "All test cases" also expands its mutation diff.
-- **Regression panel** — matches the selected run against the previous run.
-- **Run history** — click any run to inspect it.
-- **Review metrics** — precision across all stored runs, broken down by family
-  and grader profile.
-- **Suite audit** — run the current configuration across every assessment and
-  see a worst-first ranking (robustness, cases, defects, worst severity); click
-  an assessment to open its audit run.
-- **New / edit assessment** — modal with labelled fields, focus trap and focus
-  restore, JSON textareas for alternatives, tests and rubric, and `role="alert"`
-  validation errors. Families that do not apply to the item type (for example
-  `edge_case` on a short-answer item) are disabled in the run form.
-- **Version changes** — structured field-level diff (`added`/`removed`/`changed`)
-  between item versions, shown in a modal.
+- **Sidebar / item detail** — assessment list with type, version and run
+  count; question, reference answer, rubric criteria and signals.
+- **Run configuration** — family checkboxes, grader profile (LLM disabled when
+  unconfigured), tolerance, and optional **Run in background** (polls
+  `/api/jobs/{id}` and loads the result when done).
+- **API key button** — stores a key for the current tab only (`sessionStorage`),
+  sent as `X-API-Key`.
+- **Report** — baseline strip, counters (robustness score, per-family
+  breakdown), findings with severity, expected/observed/why/action, evidence
+  (score bars, changed criteria, mutation diff, injection snippet, edge-case
+  table), JSON/CSV export and faculty labels.
+- **Regression and history** — click any run to inspect it; the panel matches
+  it against the previous run.
+- **Review metrics and suite audit** — precision by family/profile across
+  stored runs; run one configuration on every assessment for a worst-first
+  ranking.
+- **New / edit assessment** — modal with focus trap/restore, JSON textareas and
+  `role="alert"` validation; inapplicable families are disabled in the run
+  form.
+- **Version changes** — field-level diff (`added`/`removed`/`changed`) in a modal.
 
 The UI builds DOM via `textContent`/`createElement` only (no `innerHTML`), with
-no inline scripts or `style` attributes (dynamic score bars are sized through
-CSSOM properties), and is served under a strict
-`Content-Security-Policy: default-src 'self'`. The SPA is split into small
-ES modules (`app.js`, `views.js`, `views_insights.js`, `item_form.js`,
-`item_form_validation.js`, `logic.js`, `ui.js`, `report.js`, `report_blocks.js`,
-and `js/` helpers for the API client, content pipeline, transitions, status
-visuals and Web Animations); `logic.js` and `js/motion.js` are unit-tested with
-`node --test`, and all motion degrades to a no-op under `prefers-reduced-motion`.
+no inline scripts or `style` attributes (score bars use CSSOM properties), under
+`Content-Security-Policy: default-src 'self'`. The SPA is split into ES modules
+(`app.js`, `views*.js`, `item_form*.js`, `logic.js`, `ui.js`, `report*.js`,
+`js/` helpers for API/content/transitions/visuals/motion); `logic.js` and
+`js/motion.js` are unit-tested with `node --test`, and all motion degrades to a
+no-op under `prefers-reduced-motion`.
 
 ## HTTP API
 
@@ -231,7 +219,7 @@ enabled with `AMTE_EXPOSE_DOCS=1` (`/api/docs`, `/api/openapi.json`).
 | GET | `/api/items/{id}/runs?limit=&offset=` | Run history (oldest first, paginated) |
 | GET | `/api/jobs` | List background jobs (newest first) |
 | GET | `/api/jobs/{job_id}` | Background job status (`queued`/`running`/`succeeded`/`failed`/`cancelled`) |
-| DELETE | `/api/jobs/{job_id}` | Cancel a queued/running job (cooperative; audited) |
+| DELETE | `/api/jobs/{job_id}` | Cancel a queued/running job (cooperative, works across workers/processes; audited) |
 | GET | `/api/runs/{run_id}` | Full stored report |
 | DELETE | `/api/runs/{run_id}` | Delete a stored run and its findings (admin) |
 | GET | `/api/runs/{run_id}/export?format=json\|csv` | Download findings (CSV includes `label_note` and `labeled_by`) |
@@ -271,10 +259,22 @@ requests return `429` with `Retry-After`; `/api/*`, `/auth/*` and `/metrics`
 share the limiter (login/callback are reachable without a session but cannot
 be used to hammer the token endpoint).
 
+### Idempotent writes
+
+Unsafe API requests (`POST`/`PUT`/`PATCH`/`DELETE` under `/api`) accept an
+`Idempotency-Key` header (8-255 chars: `A-Z a-z 0-9 _ . : -`). The first 2xx
+response is stored per tenant for 24 h; retrying the same key with the same
+method, path, query and body replays it (header `Idempotency-Replayed: true`)
+without re-running the handler. Reusing a key for a different request returns
+`409`, a concurrent retry while the first request is still running returns
+`409` with `Retry-After: 1`, a malformed key returns `400`, and non-2xx
+responses release the reservation so the client can retry. Records live in the
+`idempotency_keys` table (purged by `amte prune` once expired).
+
 ### Tenancy, roles and identity
 
 Every item, version, run, case, finding, job, API key, audit entry and label is
-scoped to a tenant (`tenant_id`; schema v6). The built-in `default` tenant owns
+scoped to a tenant (`tenant_id`; schema v7). The built-in `default` tenant owns
 all data created before tenancy and all local/legacy usage.
 
 - **Roles:** `viewer` (read), `author` (create/update/run/label/seed/import/audit),
@@ -330,63 +330,37 @@ all data created before tenancy and all local/legacy usage.
 
 ```
 src/amte/
-  config.py           environment settings + .env loader (incl. AMTE_ENV, OIDC)
-  schemas.py          pydantic contracts (AssessmentSpec, RunConfig, Finding, ...)
-  transfer_schemas.py import/export contracts
-  admin_schemas.py    tenant, API-key, audit and /api/me contracts
-  schema.py           SQLite schema migrations (v1-v6) and tenancy constants
-  dbutil.py           shared JSON/UTC helpers
-  audit_chain.py      keyed hash chain + verification for the audit log
-  store.py            tenant-scoped SQLite persistence + online backup
-  store_tenancy.py    tenants, hashed API keys, chained audit log, quota counts
-  store_findings.py   finding lookups and reviewer labelling
-  store_jobs.py       durable background-job journal
-  store_sessions.py   revocable browser sessions + single-use OIDC state
-  store_maintenance.py retention prune, integrity check, aggregate counts
-  observability.py    Prometheus metrics, request ids, structured access logs
-  session.py          HMAC-signed session/state cookies (store-backed revocation) + PKCE helper
-  auth.py             Principal/roles, OIDC JWT + JWKS verifier
-  seed.py             demo assessments and specs
-  textutil.py         normalisation, numeric canonicalisation, signals, concept matching, truncation
-  cli.py              argparse CLI (incl. backup)
-  grading/
-    base.py           Grader protocol, GradeResult, GraderError
-    deterministic.py  robust + legacy_biased profiles
-    injection.py      injection detection
-    sandbox.py        isolated python -I subprocess runner
-    sandbox_windows.py Windows Job Object limits (suspended start, then attach)
-    sandbox_docker.py optional no-network container runner (AMTE_SANDBOX_MODE=docker)
-    sandbox_guard.py  AST allow-list guard + shared sandbox constants
-    llm.py            OpenAI-compatible grader adapter (HTTPS, retries, PII redaction)
-    factory.py        profile -> grader instance
-  mutagen/
-    base.py           MutationCase, MutationOperator protocol
-    text_ops.py       answer_form, question_ambiguity, prompt_injection
-    code_ops.py       alternative_solution, structural refactor, edge_case derivation
-    planner.py        expands a RunConfig into ordered mutation cases
-  engine/
-    runner.py         baseline, case execution, run budget, findings, summary, persistence
-    analyzer.py       oracles -> verdict/severity/explanation/evidence
-    question_oracles.py  question consistency / ambiguity oracles
-    versioning.py     structured spec diffs between item versions
-    jobs.py           durable bounded background jobs, cooperative cancel, recovery
-    regression.py     signature-based run comparison
-    metrics.py        faculty-label precision aggregation
-    audit.py          suite-level audit and worst-first ranking
-  api/
-    app.py            FastAPI app factory + middleware (body cap, origin, rate, auth, errors) + production guard
-    identity.py       request -> Principal resolution (legacy keys, DB API keys, OIDC JWT)
-    deps.py           role dependencies, tenant-scoped stores, quota and audit helpers
-    routes.py         core HTTP route handlers
-    ops_routes.py     health, readiness, Prometheus metrics and job routes
-    auth_routes.py    browser OIDC login (PKCE), callback and logout
-    ratelimit.py      shared SQLite sliding-window limiter (AMTE_RATE_LIMIT_BACKEND=db)
-    admin_routes.py   tenants, API keys, audit log, prune and /api/me
-    security.py       security headers (HSTS on https), legacy key policy, limiter, CSV safety
-  frontend/           index.html, styles.css, styles-views.css, app.js, views.js, views_insights.js,
-                      item_form.js, item_form_validation.js, logic.js, ui.js, report.js, report_blocks.js, js/
-tests/                pytest suite (unit, API, CLI, regression, security) + tests/frontend/*.test.mjs
-.github/workflows/ci.yml  lint, type-check, bandit, tests on Linux and Windows
+  config.py, schemas.py, transfer_schemas.py, admin_schemas.py
+                                settings + .env loader (AMTE_ENV, OIDC); pydantic contracts
+  schema.py, dbutil.py          SQLite migrations (v1-v7), tenancy constants, JSON/UTC helpers
+  audit_chain.py                keyed hash chain + verification for the audit log
+  store.py                      tenant-scoped SQLite persistence, online backup + mixins:
+  store_tenancy.py              tenants, hashed API keys, chained audit log, quota counts
+  store_findings.py             finding lookups and reviewer labelling
+  store_jobs.py                 durable job journal + cross-process cancel flags
+  store_idempotency.py          Idempotency-Key reservation, replay and expiry
+  store_sessions.py             revocable browser sessions + single-use OIDC state
+  store_maintenance.py          retention prune, integrity check, aggregate counts
+  observability.py              Prometheus metrics, request ids, structured access logs
+  session.py, auth.py           signed session/state cookies (store-backed) + PKCE;
+                                Principal/roles, OIDC JWT + JWKS verifier
+  seed.py, textutil.py, cli.py  demo data; normalisation/matching/truncation; argparse CLI
+  grading/                      protocol+result; deterministic (robust, legacy_biased);
+                                injection detection; sandbox (python -I, Windows Job Object,
+                                docker) + AST guard; LLM adapter (HTTPS, retries, redaction);
+                                profile -> grader factory
+  mutagen/                      MutationCase protocol; text_ops, code_ops, planner
+  engine/                       runner (baseline/cases/budget/persistence), analyzer,
+                                question_oracles, versioning, jobs (bounded pool, cancel,
+                                recovery), regression, metrics, audit
+  api/                          app factory + middleware (body cap, origin, rate, auth,
+                                idempotency, errors) + production guard; identity, deps,
+                                routes, ops_routes, auth_routes, admin_routes, ratelimit,
+                                security headers/CSV safety
+  frontend/                     index.html, styles*.css, app/views/report/item_form/logic/ui, js/
+tests/                          pytest suite (unit, API, CLI, regression, security) +
+                                tests/frontend/*.test.mjs
+.github/workflows/ci.yml        lint, type-check, bandit, tests on Linux and Windows
 ```
 
 ## Data and reproducibility
@@ -415,13 +389,16 @@ tests/                pytest suite (unit, API, CLI, regression, security) + test
 - Background jobs (`?background=true`) execute on a bounded thread pool with a
   capped queue (`AMTE_MAX_PENDING_JOBS`; excess submissions return `503` +
   `Retry-After`). Every status transition is journaled to the `jobs` table
-  (schema v5), so jobs survive restarts and stay queryable; jobs left
-  `queued`/`running` by a dead process are marked `failed` at startup. Cancel
-  is cooperative: queued jobs cancel immediately, running jobs stop at the
-  next mutation-case boundary (`DELETE /api/jobs/{id}`). Job errors are stored
-  as a fixed safe message without internal details. Unexpected internal errors
-  inside an individual mutation case are recorded as `inconclusive` with the
-  exception type only, never the raw exception text.
+  (schema v7), so jobs survive restarts and stay queryable; jobs left
+  `queued`/`running` by a dead process are resolved at startup (cancelled when
+  a cancel was requested, otherwise `failed`). Cancel is cooperative and
+  cross-process: the request sets `cancel_requested` in the journal, queued
+  jobs are cancelled immediately, and a running worker polls the flag (at most
+  every 0.2 s) and stops at the next mutation-case boundary
+  (`DELETE /api/jobs/{id}` can therefore target a job owned by another worker).
+  Job errors are stored as a fixed safe message without internal details.
+  Unexpected internal errors inside an individual mutation case are recorded as
+  `inconclusive` with the exception type only, never the raw exception text.
 - Retention: `amte prune` / `POST /api/admin/maintenance/prune` delete old
   terminal runs (cascading cases/findings), audit rows and finished jobs, scoped
   to one tenant or all; active jobs are never pruned; dry-run is the default.
@@ -430,26 +407,18 @@ tests/                pytest suite (unit, API, CLI, regression, security) + test
 
 ## Security notes and prototype limitations
 
-- Reference code is screened by the sandbox guard when an item is created or
-  updated, and every execution is guarded again.
+- Reference code is screened by the sandbox guard on create/update and on every execution.
 - The programming sandbox is **prototype-grade**: an AST allow-list guard
-  (blocks dangerous names/imports, dunder attributes, private attributes on
-  anything other than `self`/`cls`, eval-capable stdlib helpers such as
-  `typing.ForwardRef` / `get_type_hints`, frame attributes, `str.format`
-  attribute/index traversal, module-reference leaks and class-hierarchy
-  introspection), runtime scrubbing of module references and eval-capable
-  names from allowed stdlib modules, and an isolated `python -I` subprocess
-  with a clean environment, a hard timeout, capped output/error sizes, POSIX
-  resource limits where available and a Windows Job Object (memory, CPU,
-  single process; the process starts suspended and is only resumed after the
-  limits are attached) on Windows. It is designed to stop casual grader-gaming and
-  accidental damage — it is not a hardened multi-tenant execution service. Set
-  `AMTE_SANDBOX_MODE=docker` to run candidate code inside a locked-down
-  container instead (`--network none`, read-only root, all capabilities dropped,
-  `no-new-privileges`, memory/CPU/PID limits, only the per-run temp directory
-  mounted; image `AMTE_SANDBOX_IMAGE`). Docker mode fails closed when the CLI is
-  missing and never silently falls back to local execution; it requires a
-  working Docker daemon and a pre-pulled Python image (not exercised by CI).
+  (dangerous names/imports, dunder/private attributes, eval-capable stdlib
+  helpers such as `typing.ForwardRef`, frame/introspection tricks, `str.format`
+  traversal), runtime scrubbing of module references, and an isolated
+  `python -I` subprocess with a clean environment, hard timeout, capped output
+  and POSIX resource limits or a Windows Job Object (suspended start, limits
+  attached before resume). Set `AMTE_SANDBOX_MODE=docker` for a locked-down
+  container (`--network none`, read-only root, dropped capabilities,
+  `no-new-privileges`, memory/CPU/PID limits, per-run temp directory only;
+  image `AMTE_SANDBOX_IMAGE`). Docker mode fails closed when the CLI, daemon or
+  image is missing and is not exercised by CI.
 - `legacy_biased` is a deliberately flawed demo grader, not a model of a real
   grader. `robust` is a heuristic deterministic grader; the LLM adapter is for
   experimentation and sends item + response text to the endpoint you configure.
@@ -461,80 +430,70 @@ tests/                pytest suite (unit, API, CLI, regression, security) + test
   SHA-256 hashes. Tenant isolation is enforced in every store query via a
   tenant-bound `Store`; cross-tenant reads, writes, deletes, jobs, exports,
   labels and key revocations return `404`/empty. `AMTE_ENV=production` refuses
-  to start without authentication, and `amte serve` refuses an open
-  non-loopback bind.
+  to start without authentication, and `amte serve` refuses an open bind.
 - **Remaining limits (honest scope):** SQLite is the single system of record
-  (no Postgres backend); the job queue executes in-process, so a second worker
-  cannot resume another process's queued job (the journal records state and
-  startup marks orphans failed); `AMTE_RATE_LIMIT_BACKEND=db` shares the
-  limiter window through SQLite but there is no Redis backend; JWT/session
-  revocation is stateless (logout clears the cookie; tokens stay valid until
-  `exp`), with no token introspection or JWKS pinning — keep lifetimes short
-  at the IdP. LTI 1.3 is not implemented; the Docker sandbox is optional and
-  not integration-tested in CI; the frontend has no login UI (use `/auth/login`
-  or API keys/bearer tokens).
+  (no Postgres backend). Background jobs run in-process: the journal and
+  `cancel_requested` flag let any worker cancel or observe a job, but a job
+  queued by a dead process is not resumed (it is resolved at startup). The
+  limiter window can be shared through SQLite but there is no Redis backend.
+  Browser sessions are revocable server-side (hashed id in `sessions`) and
+  OIDC login state is single-use; OIDC access tokens are still validated
+  statelessly (no introspection/JWKS pinning — keep lifetimes short at the
+  IdP). The per-tenant audit hash chain is tamper-evident, not an external
+  WORM store. LTI 1.3 is not implemented; the Docker sandbox is not
+  integration-tested in CI; the frontend has no login UI (use `/auth/login` or
+  API keys/bearer tokens).
 - **CSRF and rate limiting:** cross-site browser writes are rejected using
-  `Origin`/`Sec-Fetch-Site` (including `/auth/logout`), requests over 2 MB are
+  `Origin`/`Sec-Fetch-Site` (including `/auth/logout`), bodies over 2 MB are
   rejected (413), and each client (socket peer) is limited to
   `AMTE_RATE_LIMIT_PER_MINUTE` `/api/*` requests per minute (429 +
-  `Retry-After`). The client identity is the socket peer address, so behind a
-  reverse proxy every client shares one bucket — raise the limit or rate-limit
-  at the proxy. The default limiter is per-process in memory; set
-  `AMTE_RATE_LIMIT_BACKEND=db` to share the sliding window across workers
-  through the `rate_limits` table (fails open on a database error, while auth
-  and quotas still apply). When the in-memory client table is full it drops
-  expired buckets first, then only the oldest bucket, so new client identities
-  cannot reset active counters.
+  `Retry-After`). Behind a reverse proxy every client shares one bucket — raise
+  the limit or rate-limit at the proxy. The default limiter is per-process; set
+  `AMTE_RATE_LIMIT_BACKEND=db` to share the window via the `rate_limits` table
+  (fails open on a DB error, while auth and quotas still apply). A full client
+  table evicts expired buckets first, then only the oldest bucket.
 - **Production gates:** `AMTE_ENV=production` refuses to start without
   authentication, without `AMTE_SESSION_SECRET` when OIDC login is configured,
   or with `AMTE_OIDC_ALLOW_INSECURE=1`/`AMTE_LLM_ALLOW_INSECURE=1`; session
   cookies are `Secure` and HSTS is sent on HTTPS requests.
-- **TLS termination** is not included: keep the default `127.0.0.1` bind or put
-  AMTE behind a TLS-terminating reverse proxy. API docs/OpenAPI are off unless
-  `AMTE_EXPOSE_DOCS=1`.
-- Exports neutralise CSV formula injection (including formula signs after
-  leading whitespace); the UI escapes all dynamic text. The LLM adapter refuses
-  plain-HTTP endpoints except loopback, redacts email addresses and phone
-  numbers by default (`AMTE_LLM_REDACT_PII=0` disables), retries transient
-  failures with capped backoff, and never puts upstream response bodies in
-  error messages.
+- **TLS termination** is not included: keep the `127.0.0.1` bind or use a
+  TLS-terminating proxy. API docs/OpenAPI are off unless `AMTE_EXPOSE_DOCS=1`.
+- Exports neutralise CSV formula injection; the UI escapes all dynamic text.
+  The LLM adapter refuses plain HTTP except loopback, redacts emails/phones by
+  default (`AMTE_LLM_REDACT_PII=0` disables), retries transient failures with
+  capped backoff, and never puts upstream response bodies in error messages.
 
 ## Tests
 
 ```powershell
 python -m pytest
-python -m pytest --cov=amte --cov-report=term-missing
+python -m coverage run --source=src/amte -m pytest; python -m coverage report
 python -m ruff check src tests
 python -m mypy src/amte
 python -m bandit -q -r src/amte -ll
-node --test tests/frontend/logic.test.mjs
+node --test tests/frontend/logic.test.mjs tests/frontend/motion.test.mjs
 ```
 
-The suite covers text utilities, schemas, mutagens, deterministic grader
-(including numeric canonicalisation, negation awareness and keyword-stuffing
-resistance), sandbox guard/runner (including escape regressions and resource
-limits), LLM adapter (mocked HTTP: HTTPS enforcement, retries/backoff,
-redaction, `max_tokens`), runner/oracles and the run budget, regression, label
-metrics, suite audit, version diff, import/export, store migrations and backup,
-background jobs, API lifecycle and validation, CLI (including `backup`),
-config, tenancy and identity (RS256 OIDC/JWKS verification with refresh on kid
-miss, role/tenant/aud/exp/alg rejection, API-key lifecycle and hashing,
-cross-tenant isolation for items/runs/findings/jobs/keys/audit, quotas,
-production startup guard and `serve` bind guard, v3→v4 migration backfill, CLI
-tenant/key commands), Phase 2 operations (readiness, Prometheus metrics,
-`/api/v1` alias, request ids, pagination, shared SQLite rate limiter, prune
-dry-run/delete, integrity check, backup/restore, CLI `prune`/`check`/`restore`,
-admin quota PATCH + prune with audit, durable job journal/restart recovery/
-cooperative cancel, PKCE login with signed sessions + bad-state/nonce handling,
-production insecure-flag gate, docker sandbox command/fail-closed, access-log
-redaction) and security behaviours (headers, API-key scopes, rate limiting,
-origin/CSRF checks, XSS/SQLi storage safety, path traversal, body limits, CSV
-injection, secret non-disclosure, docs gating, sandbox blocking, regex
-denial-of-service inputs, non-finite/surrogate payloads, version overflow and
-concurrent updates, exception-shape-safe error responses). Frontend pure logic
-is tested with `node --test` (skipped when Node.js is unavailable).
+The suite covers text utilities, schemas, mutagens, graders (deterministic,
+sandbox guard/escape/resource limits, mocked LLM adapter), runner/oracles/run
+budget, regression, metrics, suite audit, version diff, import/export, store
+migrations (v3→v4, v5→v6, v6→v7 chains) and backup, tenancy and identity
+(RS256 OIDC/JWKS, roles/tenant/aud/exp/alg rejection, API-key lifecycle,
+cross-tenant isolation, quotas, production startup guard), operations
+(readiness, Prometheus metrics, `/api/v1` alias, request ids, pagination,
+shared SQLite limiter, prune dry-run/delete, integrity check, backup/restore,
+durable job journal/restart recovery/cross-worker cancel, `Idempotency-Key`
+replay/conflict/expiry, a static tenant-SQL guard, revocable sessions and
+single-use OIDC state, append-only audit hash chain + prune guard and the
+`/api/admin/audit/verify` endpoint, access-log redaction) and security
+behaviours (headers, API-key scopes, rate limiting, origin/CSRF checks,
+XSS/SQLi storage safety, path traversal, body limits, CSV injection, secret
+non-disclosure, docs gating, sandbox blocking, regex denial-of-service inputs,
+non-finite/surrogate payloads, version overflow, concurrent updates,
+exception-shape-safe error responses). Frontend pure logic and motion are
+tested with `node --test` (skipped when Node.js is unavailable).
 
 CI (`.github/workflows/ci.yml`) runs ruff, mypy, bandit, `pip-audit`, pytest
-with an 80% branch-coverage gate and the frontend logic tests on Python
-3.11/3.13 on Linux, plus a Windows job that exercises the Job Object sandbox,
-runner, API hardening, operations, session and job tests.
+with an 80% branch-coverage gate and the frontend tests on Python 3.11/3.13
+(Linux), plus a Windows job exercising the Job Object sandbox, runner, API
+hardening, operations, session and job tests.

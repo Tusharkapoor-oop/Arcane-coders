@@ -48,6 +48,8 @@ class MaintenanceMixin:
 
         def purge_expired_sessions(self, now_epoch: float | None = None) -> int: ...
 
+        def purge_expired_idempotency(self, now_epoch: float | None = None) -> int: ...
+
     def prune(
         self,
         *,
@@ -82,6 +84,7 @@ class MaintenanceMixin:
                     conn.execute("UPDATE audit_prune_guard SET guard = 0 WHERE id = 1")
         if not dry_run:
             self.purge_expired_sessions()
+            self.purge_expired_idempotency()
         return counts
 
     # ---------------------------------------------------------------- health

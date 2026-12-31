@@ -234,6 +234,30 @@ _MIGRATIONS: list[tuple[int, list[str]]] = [
             "CREATE TABLE IF NOT EXISTS audit_key (id INTEGER PRIMARY KEY CHECK (id = 1), key_hex TEXT NOT NULL)",
         ],
     ),
+    (
+        7,
+        [
+            # Cross-process cooperative job cancellation: any worker can flag a
+            # running job; the worker observes it at the next case boundary.
+            "ALTER TABLE jobs ADD COLUMN cancel_requested INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE jobs ADD COLUMN cancel_requested_at TEXT",
+            # Idempotency-Key replay cache for unsafe API requests (per tenant).
+            "CREATE TABLE IF NOT EXISTS idempotency_keys ("
+            " tenant_id TEXT NOT NULL,"
+            " idem_key TEXT NOT NULL,"
+            " method TEXT NOT NULL,"
+            " path TEXT NOT NULL,"
+            " request_hash TEXT NOT NULL,"
+            " status_code INTEGER,"
+            " response_body BLOB,"
+            " response_headers TEXT,"
+            " created_at TEXT NOT NULL,"
+            " expires_at REAL NOT NULL,"
+            " PRIMARY KEY (tenant_id, idem_key)"
+            ")",
+            "CREATE INDEX IF NOT EXISTS idx_idempotency_expires ON idempotency_keys(expires_at)",
+        ],
+    ),
 ]
 
 LATEST_SCHEMA_VERSION = _MIGRATIONS[-1][0]

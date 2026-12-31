@@ -18,6 +18,7 @@ from fastapi.staticfiles import StaticFiles
 from amte import __version__
 from amte.api.admin_routes import register_admin_routes
 from amte.api.auth_routes import register_auth_routes
+from amte.api.idempotency import IdempotencyMiddleware
 from amte.api.identity import IdentityResolver
 from amte.api.ops_routes import register_ops_routes
 from amte.api.ratelimit import SqliteRateLimiter
@@ -192,6 +193,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.identity = identity
     app.state.metrics = metrics
     app.state.sessions = sessions
+    # Middleware is LIFO: the security middleware registered below is outermost,
+    # then the body-size cap, then idempotency (which needs the principal and a
+    # bounded body), then the routes.
+    app.add_middleware(IdempotencyMiddleware, store=store)
     # Added before the HTTP security middleware so security headers also cover
     # bodies rejected by the limiter.
     app.add_middleware(BodySizeLimitMiddleware, max_bytes=MAX_BODY_BYTES)

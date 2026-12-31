@@ -4,11 +4,13 @@ from __future__ import annotations
 import contextvars
 import logging
 import threading
+import time
 import uuid
 from collections import OrderedDict
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from concurrent.futures import wait as futures_wait
+from typing import Protocol
 
 from amte.grading.base import GraderError
 from amte.schemas import JobInfo, RunConfig, RunReport
@@ -18,18 +20,54 @@ logger = logging.getLogger(__name__)
 ACTIVE_STATUSES = {"queued", "running"}
 TERMINAL_STATUSES = {"succeeded", "failed", "cancelled"}
 
+
+class _Cancellable(Protocol):
+    def is_set(self) -> bool: ...
+
+
+class _DbCancelFlag:
+    """Local cancel event plus a throttled database poll (cross-process cancel)."""
+
+    _DB_POLL_SECONDS = 0.2
+
+    def __init__(self, event: threading.Event, store: Store | None, job_id: str) -> None:
+        self._event = event
+        self._store = store
+        self._job_id = job_id
+        self._next_poll = 0.0
+        self._db_cancelled = False
+
+    def is_set(self) -> bool:
+        if self._event.is_set() or self._db_cancelled:
+            return True
+        if self._store is None:
+            return False
+        now = time.monotonic()
+        if now < self._next_poll:
+            return False
+        self._next_poll = now + self._DB_POLL_SECONDS
+        try:
+            if self._store.job_cancel_requested(self._job_id):
+                self._db_cancelled = True
+                self._event.set()
+                return True
+        except Exception:  # noqa: BLE001 - a cancel poll must never crash a run
+            logger.exception("could not poll cancel flag for job %s", self._job_id)
+        return False
+
+
 # Cooperative cancellation: the worker thread sets this context variable before
 # invoking the job's work callable; the runner checks ``cancel_requested()``
 # between mutation cases and aborts with ``RunCancelled``.
-_cancel_event: contextvars.ContextVar[threading.Event | None] = contextvars.ContextVar(
+_cancel_event: contextvars.ContextVar[_Cancellable | None] = contextvars.ContextVar(
     "amte_job_cancel", default=None
 )
 
 
 def cancel_requested() -> bool:
     """True when the run executing on this thread has been cancelled."""
-    event = _cancel_event.get()
-    return event is not None and event.is_set()
+    flag = _cancel_event.get()
+    return flag is not None and flag.is_set()
 
 
 class RunCancelled(Exception):
@@ -155,15 +193,31 @@ class JobManager:
             current = self._jobs.get(job_id)
             if current is None or current.status != "queued" or event.is_set():
                 return  # cancelled before it ever started
-        self._update(job_id, status="running", started_at=utc_now())
-        token = _cancel_event.set(event)
+            if self._store is not None and not self._store.start_job(job_id):
+                # Another worker/process cancelled the job before it was claimed.
+                stored = self._store.get_job(job_id)
+                if stored is not None:
+                    self._jobs[job_id] = stored
+                self._events.pop(job_id, None)
+                self._futures.pop(job_id, None)
+                return
+            started = utc_now()
+            self._jobs[job_id] = current.model_copy(
+                update={"status": "running", "started_at": started}
+            )
+        flag = _DbCancelFlag(event, self._store, job_id)
+        token = _cancel_event.set(flag)
         try:
             report = work()
-            if event.is_set():
+            if flag.is_set():
                 raise RunCancelled()
         except RunCancelled:
             self._update(
-                job_id, status="cancelled", error="cancelled by request", finished_at=utc_now()
+                job_id,
+                status="cancelled",
+                error="cancelled by request",
+                finished_at=utc_now(),
+                cancel_requested=True,
             )
         except GraderError as exc:
             self._update(job_id, status="failed", error=str(exc), finished_at=utc_now())
@@ -190,8 +244,10 @@ class JobManager:
     def cancel(self, job_id: str, *, tenant_id: str | None = None) -> JobInfo | None:
         """Request cancellation. Returns the latest known job state, or None if unknown.
 
-        Queued jobs become ``cancelled`` immediately; running jobs are signalled
-        and transition to ``cancelled`` at the next case boundary.
+        Queued jobs become ``cancelled`` immediately; running jobs are flagged in
+        the database and signalled locally, then transition to ``cancelled`` at
+        the next case boundary. With a durable journal any worker/process can
+        request cancellation of another worker's job.
         """
         with self._lock:
             info = self._jobs.get(job_id)
@@ -203,23 +259,31 @@ class JobManager:
                 event = self._events.get(job_id)
                 if event is not None:
                     event.set()
-                if info.status == "queued":
-                    updated = info.model_copy(
-                        update={
-                            "status": "cancelled",
-                            "error": "cancelled by request",
-                            "finished_at": utc_now(),
-                        }
-                    )
-                    self._jobs[job_id] = updated
-                    self._persist(updated)
+                if self._store is None:
+                    if info.status == "queued":
+                        updated = info.model_copy(
+                            update={
+                                "status": "cancelled",
+                                "error": "cancelled by request",
+                                "finished_at": utc_now(),
+                                "cancel_requested": True,
+                            }
+                        )
+                        self._jobs[job_id] = updated
+                        self._events.pop(job_id, None)
+                        return updated.model_copy()
+                    return info.model_copy()
+                stored = self._store.request_job_cancel(job_id, tenant_id=tenant_id)
+                if stored is None:
+                    return None
+                self._jobs[job_id] = stored
+                if stored.status not in ACTIVE_STATUSES:
                     self._events.pop(job_id, None)
-                    return updated.model_copy()
-                return info.model_copy()
+                    self._futures.pop(job_id, None)
+                return stored.model_copy()
         if self._store is None:
             return None
-        stored = self._store.get_job(job_id, tenant_id=tenant_id)
-        return stored
+        return self._store.request_job_cancel(job_id, tenant_id=tenant_id)
 
     def get(self, job_id: str, *, tenant_id: str | None = None) -> JobInfo | None:
         with self._lock:

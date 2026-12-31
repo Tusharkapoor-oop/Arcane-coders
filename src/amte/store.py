@@ -35,6 +35,7 @@ from amte.schemas import (
     RunSummary,
 )
 from amte.store_findings import FindingsMixin
+from amte.store_idempotency import IdempotencyMixin
 from amte.store_jobs import JobsMixin
 from amte.store_maintenance import MaintenanceMixin
 from amte.store_sessions import SessionsMixin
@@ -46,7 +47,9 @@ _EXPLICIT_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_\-]{1,63}$")
 _SQLITE_MAX_INT = 2**63 - 1
 
 
-class Store(TenancyMixin, FindingsMixin, JobsMixin, MaintenanceMixin, SessionsMixin):
+class Store(
+    TenancyMixin, FindingsMixin, JobsMixin, MaintenanceMixin, SessionsMixin, IdempotencyMixin
+):
     """Tenant-scoped data access.
 
     Each ``Store`` instance is bound to one ``tenant_id`` (the default is the
